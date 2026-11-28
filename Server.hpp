@@ -14,6 +14,8 @@
 #include <vector>
 #include <sstream>
 
+#include "Client.hpp"
+
 #define BUFF_SIZE 4096
 
 class Server
@@ -40,6 +42,8 @@ class Server
 
 		void new_conn();
 		void recv_cmd(int sock);
+
+		int approve_client(int cfd);
 
 		std::string get_pass();
 		int get_sockfd();

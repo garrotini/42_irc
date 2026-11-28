@@ -2,6 +2,8 @@
 
 Client::Client() : _nick(""), _user(""), _fd(-1), _signed(false) {}
 
+Client::Client(int cfd) : _nick(""), _user(""), _fd(cfd), _signed(false) {}
+
 Client::Client(const Client& other) { *this = other; }
 
 Client& Client::operator=(const Client& other)
@@ -18,10 +20,10 @@ Client& Client::operator=(const Client& other)
 
 Client::~Client() {}
 
-std::string Client::getNick(Client& o) {return o._nick; }
-std::string Client::getUser(Client& o) {return o._user; }
-int Client::getFd(Client& o) {return o._fd; }
-bool Client::getSigned(Client& o) {return o._signed; }
+std::string Client::getNick() {return _nick; }
+std::string Client::getUser() {return _user; }
+int Client::getFd() {return _fd; }
+bool Client::getSigned() {return _signed; }
 
 void Client::setNick(std::string nick) { _nick = nick; }
 void Client::setUser(std::string user) { _user = user; }

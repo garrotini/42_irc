@@ -18,7 +18,8 @@ int main(int ac, char *av[])
 	int port = atoi(av[1]); // make a parser for the port
 							// having in consideration: 
 							// - ports below 1024 are privileged/reserved ports
-							// - max int port is 65xxx
+							// - max int port is 65535
+							//
 	
 	std::string passwd = av[2];
 
