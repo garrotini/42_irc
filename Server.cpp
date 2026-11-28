@@ -1,4 +1,5 @@
 #include "Server.hpp"
+#include "Client.hpp"
 
 // cannonical form
 
@@ -99,7 +100,7 @@ void Server::loop()
 			break ;
 		}
 		
-		// new connection
+		// new connection has arrived to socket 3 -> listen socket
 		if (FD_ISSET(_sockfd, &_master_dup))
 			new_conn();
 
@@ -199,32 +200,102 @@ void Server::recv_cmd(int i)
 	}
 }
 
-
 void Server::new_conn()
 {
 	int cfd = accept(_sockfd, NULL, NULL);
 	if (cfd >= 0)
 	{
-		// TODO - A NEW OBJECT OF CLASS CLIENTS NEEDS TO BE CREATED/INSTANTIATED HERE!
-		// this client will receive his cfd, this cfd will identify him inside the backend
-		// client needs _user, _nick and, _cfd
-		// parameterized constructor: nick, user, cfd, signed/not-signed
-		// if (nickname is signed) send 1, otherwise send 0
-		// Client user(_nick,_user, cfd, signed-or-not);
-		
 		FD_SET(cfd, &_master);
 		_clients.push_back(cfd);
 		if (cfd > _maxFd)
 			_maxFd = cfd; // here number of clients get's updated
 
-
-		// TODO - create a `welcometochat()` message, from server to all clients 
-		// (at least for debugging!)
-		std::string welcome = "Welcome to Chat!\n";
-		send(cfd, welcome.c_str(), welcome.size(), 0);
-
-		std::cout << "client connected to fd: " << cfd << std::endl;
-		std::cout << "number of clients connected are: " << _clients.size() << std::endl;
+		std::cout << "new client trying to connect, at fd: " << cfd << std::endl;
+		// std::cout << "number of clients connected are: " << _clients.size() << std::endl;
 		std::cout << "- - - - -" << std::endl;
 	}
+
+	// TODO - Parsing Client CMDs
+	if (approve_client(cfd) > 0)
+	{
+		// TODO - if approved Client_CMD, A NEW OBJECT OF CLASS CLIENTS NEEDS TO BE CREATED/INSTANTIATED HERE!
+		// this client will receive his cfd, this cfd will identify him inside the backend
+		// client needs _user, _nick and, _cfd
+		// parameterized constructor: nick, user, cfd, signed/not-signed
+		// if (nickname is signed) send 1, otherwise send 0
+		// Client user(_nick,_user, cfd, signed-or-not);
+
+		std::cout << "Client accepted on socket " << cfd << std::endl;
+	}
+	else
+	{
+		// print in server: client tried to connect but was not accepted
+		std::cout << "DEBUG: Client on fd " << cfd << "tried to connected, but it was not accepted" << std::endl;
+	}
+
+}
+
+
+int Server::approve_client(int cfd)
+{
+	// TODO - simple approve_client() for now, make it better in the future
+	
+	// `welcometochat()` message, from server to all clients 
+	// (at least for debugging!)
+	std::string welcome = "Welcome to IRC!\n"
+						"Please introduce PASS, NICK and USER\n";
+	send(cfd, welcome.c_str(), welcome.size(), 0);
+
+	bool approving = false;
+
+	// new default client created!
+	Client client(cfd);
+
+	bool pass, nick, user = false;
+
+	while (!approving)
+	{
+		char buf[128];
+		memset(buf, 0, sizeof(buf));
+
+
+		ssize_t bytesIn = recv(cfd, buf, sizeof(buf) - 1, 0);
+		if (bytesIn < 0)
+		{
+			std::cerr << "! error on approving client with fd: " << cfd << std::endl;
+			exit (1);
+		}
+		else
+		{
+			std::string input(buf, bytesIn);
+
+			if (!strncmp(input.c_str(), "PASS ", 5))
+			{
+				std::cout << "PASS accepted from cfd " << cfd << std::endl;
+				pass = true;
+			}
+			if (!strncmp(input.c_str(), "NICK ", 5))
+			{
+				std::cout << "NICK accepted from cfd " << cfd << std::endl;
+				client.setNick("nice_nick");
+				nick = true;
+			}
+			if (!strncmp(input.c_str(), "USER ", 5))
+			{
+				std::cout << "USER accepted from cfd " << cfd << std::endl;
+				client.setUser("nice_user");
+				user = true;
+			}
+			if (pass && nick && user)
+			{
+				std::cout << "from approve_client(), approved! " << std::endl;
+				std::cout << "from client object, NICK: " << client.getNick()  << std::endl;
+				std::cout << "from client object, USER: " << client.getUser()  << std::endl;
+				return cfd;
+			}
+		}
+
+	}
+
+	return cfd;
 }

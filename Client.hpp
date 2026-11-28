@@ -10,16 +10,18 @@ class Client
 		std::string _user;
 		int			_fd;
 		bool 		_signed;
-	private:
+	public:
 		Client();
+		Client(int cfd);
 		Client(const Client& other);
 		Client& operator=(const Client& other);
 		~Client();
 
-		std::string getNick(Client& o);
-		std::string getUser(Client& o);
-		int getFd(Client& o);
-		bool getSigned(Client& o);
+		std::string getNick();
+		std::string getUser();
+		int getFd();
+		bool getSigned();
+		
 
 		void setNick(std::string nick);
 		void setUser(std::string user);

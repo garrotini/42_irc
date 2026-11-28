@@ -1,6 +1,6 @@
 
 NAME = ircserv
-SRC	= Server.cpp main.cpp
+SRC	= Client.cpp Server.cpp main.cpp
 OBJ	= $(SRC:.cpp=.o)
 CFLAGS 	= -Wall -Wextra -Werror -std=c++98
 CXX	= c++
@@ -27,7 +27,7 @@ t: re clean
 v: re clean
 	valgrind ./$(NAME) 5555 pass
 
-make c:
+c:
 	telnet localhost 5555
 
 .PHONY: all fclean clean re t v c
