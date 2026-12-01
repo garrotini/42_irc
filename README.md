@@ -4,7 +4,7 @@
 ## basic usage
 
 server side:
-`./irc_serv <port> <passwd>`
+`./ircserv <port> <passwd>`
 
 client side:
 `telnet localhost <port>` or `nc -C localhost <port>`
@@ -21,7 +21,7 @@ for fast tests use:
 - server_init() is separated from main function (on server.cpp)
 - updated: every client can leave the server gracefully with `:q!` and server continues to serve to everyone else
 
-## next:
+## next (older notes, mostly done. The up to date list is "Next steps" in the 2026-12-01 changelog below):
 
 - start to organize classes: Server, Client (and Channel later on)
 - separate the clients section from main function
@@ -29,6 +29,111 @@ for fast tests use:
     - read Server.cpp (there's cues/tips there!)
     - Client hpp and cpp has been created but still not in use
 - first argument parser/check: `./ircserver 5555 <passwd>`
+
+## changelog
+
+### 2026-12-01 - command system, registration, PRIVMSG to a nick (branch `cmds`)
+
+#### 1. What works now
+
+- A client connects, sends `PASS <password>`, `NICK <nick>`, `USER <user> 0 * :<realname>` and is registered (the server answers `001`).
+- Before registering a client can only use `PASS NICK USER QUIT`. Anything else is refused.
+- `NICK` sets the nick and can be used again later to rename. Nicks are NOT checked for uniqueness (two clients can have the same nick; `PRIVMSG` then goes to the first one).
+- `QUIT` disconnects the client.
+- `PRIVMSG <nick>[,<nick>...] :<text>` sends a private message to one or more users.
+- Commands that are not written yet (`JOIN PART KICK INVITE TOPIC MODE`) exist as stubs that answer "not implemented yet".
+- Partial data is handled: a line that arrives in pieces (`com^Dman^Dd` test of the subject) is rebuilt before it is executed, and several lines in one packet are all executed.
+
+NOT done yet: channels, operators, KICK/INVITE/TOPIC/MODE, non-blocking sockets, signals (see "Next steps").
+
+#### 2. How the server works now (read this first)
+
+```
+client types "PRIVMSG bob :hi"
+        |
+select() in Server::loop()     "which fds have something to read?"
+        |
+        +-- listening socket ready --> Server::new_conn()   accept(), create the Client object
+        |
+        +-- a client fd ready -------> Server::recv_cmd()   recv() the bytes, append them to the client's
+                                            |               buffer, cut the buffer in complete lines (at '\n')
+                                            v
+                                       Server::exec_line()  for ONE line:
+                                            |                 1. parseLine()  -> cmd="PRIVMSG" args=["bob","hi"]
+                                            |                 2. cmd not in _commands          -> 421
+                                            |                 3. client.hasCmd(cmd) is false   -> 451 / 462
+                                            |                 4. _commands["PRIVMSG"]->execute(server, client, args)
+                                            |                 5. PASS+NICK+USER all done?      -> setRegistered() + 001
+                                            v
+                                       Privmsg::execute()   find the receiver with find_by_nick(), send the message
+```
+
+The three layers are separate on purpose:
+- `recv_cmd` only knows about bytes and lines (sockets, partial data).
+- `parseLine` only knows how to cut ONE line in a command and its arguments. It knows nothing about sockets.
+- `exec_line` decides if the command is allowed and runs it.
+
+**The two maps in `Server`** (a `std::map` is a dictionary: key -> value):
+
+| member | key -> value | used for |
+|---|---|---|
+| `_clientMap` (`std::map<int, Client>`) | fd -> the Client object | `select()` gives us an fd, this gives us the client. The nick is only a field inside `Client`, so finding a client by nick needs `find_by_nick()` (it loops over the map). |
+| `_commands` (`CmdMap` = `std::map<std::string, Command*>`) | "JOIN" -> the `Join` object | turns the text typed by the client into the object that runs it, instead of a long `if/else` chain. |
+
+`_clients` (`std::vector<int>`) is still the list of fds that `loop()` walks. `Client::_cmds` is the list of commands that client is allowed to use right now.
+
+#### 3. Changes per file
+
+| file | change |
+|---|---|
+| `Commands.hpp` / `Commands.cpp` (NEW) | `Command` base class with a pure virtual `execute(Server&, Client&, const Args&)` and one child class per command (`Pass Nick User Quit Join Part Privmsg Kick Invite Topic Mode`). All of them live in these two files. Also `parseLine()` and the registry `buildCommands()` / `freeCommands()`. |
+| `Client.hpp` / `Client.cpp` | new fields: `_realname`, `_cmds` (allowed commands), `_passOk`, `_quit`, `_buf` (partial line). new methods: `addCmd removeCmd hasCmd setRegistered getBuf getPassOk setPassOk getQuit setQuit getRealname setRealname getCmds`. `setRegistered()` sets `_signed`, removes `PASS`/`USER` (can't be sent twice) and adds `JOIN PART PRIVMSG KICK INVITE TOPIC MODE`. |
+| `Server.hpp` / `Server.cpp` | new members `_clientMap` and `_commands`. new functions `exec_line()`, `disconnect()`, `find_by_nick()`. `recv_cmd()` rewritten (buffer + lines + dispatch, returns true if the client was removed). `new_conn()` now only accepts and creates the Client. `approve_client()` was DELETED. |
+| `Makefile` | `Commands.cpp` added to `SRC`. |
+
+#### 4. Behaviour that was removed or changed
+
+- **The broadcast chat is kept**, but only for *registered* clients: if the first word of a line is not a known command, `exec_line` calls `Server::broadcast()` and the whole line goes to every other registered client. Unregistered clients get `421 <word> :Unknown command` instead (they have not given the password, so they must not receive or send chat). Careful: a line that STARTS with a real command name (`JOIN the party`, `MODE ...`) is run as that command, not as chat.
+- **`:q!` is gone**, use `QUIT`. A registered client typing `:q!` now just broadcasts the text `:q!`.
+- **Registration no longer blocks the server.** The old `approve_client()` looped on `recv()` while one client typed, so nobody else was served. Now registration happens inside the normal `select()` loop like any other command.
+- **`PASS` is really checked** (it used to accept anything), and `NICK`/`USER` store what the client sent (they used to store the hardcoded `"nice_nick"` / `"nice_user"`).
+- Order does not matter: `PASS`, `NICK`, `USER` can arrive in any order, registration completes when all three are there.
+
+#### 5. Replies the server sends
+
+| code | when | text |
+|---|---|---|
+| `001` | registration finished | `001 <nick> :Welcome to IRC!` |
+| `401` | PRIVMSG to a nick that does not exist | `401 <nick> :No such nick` |
+| `403` | PRIVMSG to `#channel` (channels not done) | `403 <chan> :No such channel` |
+| `411` / `412` | PRIVMSG without target / without text | usage hint included |
+| `421` | unknown command, from an unregistered client (registered clients broadcast it as chat) | `421 <cmd> :Unknown command` |
+| `431` | NICK without a nick | `431 :No nickname given` |
+| `451` | command used before registering | `451 :You have not registered` |
+| `461` | not enough parameters (PASS, USER) | usage hint included |
+| `462` | PASS/USER after registering | `462 :You may not reregister` |
+| `464` | wrong password | explains to use `PASS <password>` |
+
+Note: these replies are still simplified. A real IRC server writes `:servername 001 nick :...` (with the server prefix). See Next steps.
+
+#### 7. How to test 
+
+```
+./ircserv 6667 pw                  # terminal 0: the server (use the same password in PASS)
+
+nc -C localhost 6667               # terminal 1 (-C sends \r\n like a real client)
+PASS pw
+NICK alice
+USER alice 0 * :Alice Liddell
+
+nc -C localhost 6667               # terminal 2
+PASS pw
+NICK bob
+USER bob 0 * :Bob
+
+PRIVMSG bob :hello bob             # typed in terminal 1 -> terminal 2 shows:
+                                   #   :alice!alice@localhost PRIVMSG bob :hello bob
+```
 
 ## sources:
 
