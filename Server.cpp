@@ -1,13 +1,21 @@
 #include "Server.hpp"
 #include "Client.hpp"
 
+// sends one IRC line (adds the \r\n) straight to a socket.
+// TODO: should go through an output buffer + select() write set (see README)
+static void reply(int fd, const std::string& msg)
+{
+	std::string out = msg + "\r\n";
+	send(fd, out.c_str(), out.size(), MSG_NOSIGNAL);
+}
+
 // cannonical form
 
-Server::Server(): _pass(""), _port(0), _sockfd(-1), _maxFd(-1), _running(false) {}
+Server::Server(): _pass(""), _port(0), _sockfd(-1), _commands(buildCommands()), _maxFd(-1), _running(false) {}
 
-Server::Server(const Server &other) { *this = other; } 
+Server::Server(const Server &other) : _commands(buildCommands()) { *this = other; }
 
-Server::~Server() {}
+Server::~Server() { freeCommands(_commands); }
 
 Server& Server::operator=(const Server &other)
 {
@@ -27,6 +35,60 @@ int			Server::get_port() { return _port; }
 int			Server::get_sockfd() { return _sockfd; }
 
 // methods
+
+// _clientMap is keyed by fd, so finding a client by nick means walking the map.
+// used by NICK (is the nick taken?) and PRIVMSG (who is the receiver?)
+Client* Server::find_by_nick(const std::string& nick)
+{
+	for (std::map<int, Client>::iterator it = _clientMap.begin(); it != _clientMap.end(); ++it)
+	{
+		if (!it->second.getNick().empty() && it->second.getNick() == nick)
+			return &it->second;
+	}
+	return NULL;
+}
+
+Client* Server::find_by_fd(int fd)
+{
+	std::map<int, Client>::iterator it = _clientMap.find(fd);
+	if (it == _clientMap.end())
+		return NULL;
+	return &it->second;
+}
+
+// channels
+
+// TODO: IRC channel names are case-insensitive ("#Chan" == "#chan"), here they are not
+Channel* Server::find_channel(const std::string& name)
+{
+	std::map<std::string, Channel>::iterator it = _channels.find(name);
+	if (it == _channels.end())
+		return NULL;
+	return &it->second;
+}
+
+// the returned reference stays valid until the channel is removed
+// (std::map never moves its elements when others are added or erased)
+Channel& Server::create_channel(const std::string& name)
+{
+	_channels[name] = Channel(name);
+	return _channels[name];
+}
+
+void Server::remove_channel(const std::string& name)
+{
+	_channels.erase(name);
+}
+
+void Server::channel_send(const Channel& ch, const std::string& msg, int except_fd)
+{
+	const std::set<int>& members = ch.getMembers();
+	for (std::set<int>::const_iterator it = members.begin(); it != members.end(); ++it)
+	{
+		if (*it != except_fd)
+			reply(*it, msg);
+	}
+}
 
 void Server::init(int port, std::string passwd)
 {
@@ -105,16 +167,17 @@ void Server::loop()
 			new_conn();
 
 		// check existing clients for incoming/receiving cmds or disconnect calls
-		for (size_t i = 0; i < _clients.size(); i++)
+		std::map<int, Client>::iterator it = _clientMap.begin();
+		while (it != _clientMap.end())
 		{
-			int sock = _clients[i];
+			int sock = it->first;
+			// move on BEFORE recv_cmd: it may disconnect this client, which erases
+			// it from the map and makes an iterator pointing at it invalid
+			++it;
 
-			// if this sockfd is in the master set, so it want to send messages
+			// select() marked this fd as readable: the client sent something
 			if (FD_ISSET(sock, &_master_dup))
-				recv_cmd(i);
-			
-			// if (!removed)
-			// 	i++;
+				recv_cmd(sock);
 		}
 	}
 
@@ -124,178 +187,172 @@ void Server::loop()
 
 	// send goodbye message to clients and close sockets
 	std::string goodbye = "Server is shutting down. Goodbye\r\n";
-	for (long unsigned sock = 0; sock < _clients.size(); sock++ )
+	for (std::map<int, Client>::iterator it = _clientMap.begin(); it != _clientMap.end(); ++it)
 	{
-		send(sock, goodbye.c_str(), goodbye.size(), MSG_NOSIGNAL);
-		FD_CLR(sock, &_master);
-		close(sock);
+		send(it->first, goodbye.c_str(), goodbye.size(), MSG_NOSIGNAL);
+		FD_CLR(it->first, &_master);
+		close(it->first);
 	}
-	_clients.clear();
+	_clientMap.clear();
 }
 
-void Server::recv_cmd(int i)
+// closes the client's socket and erases its Client from the map.
+// before that, takes it out of every channel (empty channels are deleted) and
+// tells the other members of those channels that it quit.
+// callers must not use the Client reference afterwards (the object is gone)
+void Server::disconnect(int fd)
 {
-	int sock = _clients[i];
+	Client& client = _clientMap[fd];
+	std::string quitMsg = client.getPrefix() + " QUIT :Client Quit";
+
+	// everyone who shares at least one channel with this client. a set, so a
+	// member of 3 common channels is told only once
+	std::set<int> peers;
+
+	std::map<std::string, Channel>::iterator it = _channels.begin();
+	while (it != _channels.end())
+	{
+		Channel& ch = it->second;
+		if (ch.isMember(fd))
+		{
+			const std::set<int>& members = ch.getMembers();
+			for (std::set<int>::const_iterator m = members.begin(); m != members.end(); ++m)
+				if (*m != fd)
+					peers.insert(*m);
+		}
+		// also drops invites: the fd number can be reused by a new client
+		ch.forget(fd);
+		if (ch.empty())
+			_channels.erase(it++);	// erase invalidates it, so move on first
+		else
+			++it;
+	}
+	for (std::set<int>::iterator p = peers.begin(); p != peers.end(); ++p)
+		reply(*p, quitMsg);
+
+	std::cout << "client " << fd << " has left" << std::endl;
+	std::cout << "- - - - -" << std::endl;
+	close(fd);
+	FD_CLR(fd, &_master);
+	_clientMap.erase(fd);
+}
+
+// reads whatever the client sent, splits it in lines and executes each one
+void Server::recv_cmd(int sock)
+{
+	Client& client = _clientMap[sock];
 
 	char buf[BUFF_SIZE];
-	memset(buf, 0, sizeof(buf));
+	ssize_t bytesIn = recv(sock, buf, sizeof(buf), 0);
 
-	ssize_t bytesIn = recv(sock, buf, sizeof(buf) - 1, 0);
-
-	// std::cout << "number of bytesIn read: " << bytesIn << std::endl;
-	
 	if (bytesIn <= 0)
 	{
-		// disconnect the client
-		std::cout << "disconnecting client because bytesIn <= 0" << std::endl;
-		close(sock);
-		FD_CLR(sock, &_master);
-		_clients.erase(_clients.begin() + i);
+		disconnect(sock);
+		return ;
 	}
 
-	else
+	// a line can arrive in pieces (or several lines at once), so keep a buffer
+	client.getBuf().append(buf, bytesIn);
+
+	size_t pos;
+	while ((pos = client.getBuf().find('\n')) != std::string::npos)
 	{
-		// TODO: it needs to handle the proper cmd in the buffer (PRIVMSG, JOIN, etc etc)
-		// for now it's just sending messages to everyone else than its own sockfd!
-		
-		std::string input(buf, bytesIn);
+		std::string line = client.getBuf().substr(0, pos);
+		client.getBuf().erase(0, pos + 1);
 
-		// std::cout << "input.length(): " << input.length() << std::endl;
+		exec_line(client, line);
 
-		// check if it's quit cmd
-		if (!input.empty() && input.length() == 5 && !strncmp(input.c_str(), ":q!", 3))
+		if (client.getQuit())
 		{
-			close(sock);
-			FD_CLR(sock, &_master);
-			_clients.erase(_clients.begin() + i);
-			std::cout << "client " << sock << " has left the chat" << std::endl;
-			std::cout << "- - - - -" << std::endl;
-
-		}
-
-		// otherwise, send message to everyone
-		else if (!input.empty() && input.length() > 2)
-		{
-			std::ostringstream ss;
-
-			ss << "SOCKET #" << sock << " says: " << input ;
-
-			std::string output = ss.str();
-
-			size_t len = output.size();
-			char msg[len];
-			strcpy(msg, output.c_str());
-
-			// message to server
-			std::cout << output;
-			std::cout << "- - - - -" << std::endl;
-
-			// message to all other clients/sockfds
-			for (long unsigned int i = 0; i < _clients.size(); i++)
-			{
-				if (_clients[i] != sock)
-					send(_clients[i], msg, sizeof(msg), 0);
-			}
+			disconnect(sock);
+			return ;
 		}
 	}
 }
 
+// the old chat: a registered client that types something that is not a command
+// ("hello everyone") sends it to every other registered client.
+// unregistered clients are skipped on purpose, they haven't given the password
+void Server::broadcast(Client& from, const std::string& text)
+{
+	std::string msg = text;
+	while (!msg.empty() && (msg[msg.size() - 1] == '\r' || msg[msg.size() - 1] == '\n'))
+		msg.erase(msg.size() - 1);
+
+	std::ostringstream ss;
+	ss << "SOCKET #" << from.getFd() << " says: " << msg;
+	std::string out = ss.str();
+
+	// message to the server terminal
+	std::cout << out << std::endl;
+	std::cout << "- - - - -" << std::endl;
+
+	// message to all other registered clients
+	for (std::map<int, Client>::iterator it = _clientMap.begin(); it != _clientMap.end(); ++it)
+	{
+		if (it->first != from.getFd() && it->second.getSigned())
+			reply(it->first, out);
+	}
+}
+
+// gets ONE complete line (no \n) from a client and:
+//   1. parseLine splits it into cmd + args
+//   2. unknown cmd (not in _commands)      -> registered client: broadcast chat / otherwise 421
+//   3. cmd the client may not use (hasCmd) -> 451 not registered / 462 already registered
+//   4. otherwise runs _commands[cmd]->execute(...)
+//   5. if PASS+NICK+USER are now all done, registers the client (001)
+void Server::exec_line(Client& client, const std::string& line)
+{
+	std::string cmd;
+	Args args;
+
+	if (!parseLine(line, cmd, args))
+		return ; // empty line
+
+	CmdMap::iterator it = _commands.find(cmd);
+	if (it == _commands.end())
+	{
+		if (client.getSigned())
+			return broadcast(client, line);
+		return reply(client.getFd(), "421 " + cmd + " :Unknown command");
+	}
+
+	if (!client.hasCmd(cmd))
+	{
+		if (client.getSigned())
+			return reply(client.getFd(), "462 :You may not reregister");
+		return reply(client.getFd(), "451 :You have not registered");
+	}
+
+	it->second->execute(*this, client, args);
+
+	// registration is done once PASS, NICK and USER are all in
+	if (!client.getSigned() && !client.getQuit() && client.getPassOk()
+		&& !client.getNick().empty() && !client.getUser().empty())
+	{
+		client.setRegistered();
+		reply(client.getFd(), "001 " + client.getNick() + " :Welcome to IRC!");
+		std::cout << "client " << client.getFd() << " registered as " << client.getNick() << std::endl;
+	}
+}
+
+// called when select() says the listening socket is readable = someone is connecting.
+// creates the Client object; it stays unregistered until PASS/NICK/USER arrive
+// through recv_cmd -> exec_line
+// TODO: set the new fd non-blocking (fcntl) and reject fd >= FD_SETSIZE
 void Server::new_conn()
 {
 	int cfd = accept(_sockfd, NULL, NULL);
-	if (cfd >= 0)
-	{
-		FD_SET(cfd, &_master);
-		_clients.push_back(cfd);
-		if (cfd > _maxFd)
-			_maxFd = cfd; // here number of clients get's updated
+	if (cfd < 0)
+		return ;
 
-		std::cout << "new client trying to connect, at fd: " << cfd << std::endl;
-		// std::cout << "number of clients connected are: " << _clients.size() << std::endl;
-		std::cout << "- - - - -" << std::endl;
-	}
+	FD_SET(cfd, &_master);
+	_clientMap[cfd] = Client(cfd);
+	if (cfd > _maxFd)
+		_maxFd = cfd;
 
-	// TODO - Parsing Client CMDs
-	if (approve_client(cfd) > 0)
-	{
-		// TODO - if approved Client_CMD, A NEW OBJECT OF CLASS CLIENTS NEEDS TO BE CREATED/INSTANTIATED HERE!
-		// this client will receive his cfd, this cfd will identify him inside the backend
-		// client needs _user, _nick and, _cfd
-		// parameterized constructor: nick, user, cfd, signed/not-signed
-		// if (nickname is signed) send 1, otherwise send 0
-		// Client user(_nick,_user, cfd, signed-or-not);
+	std::cout << "new client connected, at fd: " << cfd << std::endl;
+	std::cout << "- - - - -" << std::endl;
 
-		std::cout << "Client accepted on socket " << cfd << std::endl;
-	}
-	else
-	{
-		// print in server: client tried to connect but was not accepted
-		std::cout << "DEBUG: Client on fd " << cfd << "tried to connected, but it was not accepted" << std::endl;
-	}
-
-}
-
-
-int Server::approve_client(int cfd)
-{
-	// TODO - simple approve_client() for now, make it better in the future
-	
-	// `welcometochat()` message, from server to all clients 
-	// (at least for debugging!)
-	std::string welcome = "Welcome to IRC!\n"
-						"Please introduce PASS, NICK and USER\n";
-	send(cfd, welcome.c_str(), welcome.size(), 0);
-
-	bool approving = false;
-
-	// new default client created!
-	Client client(cfd);
-
-	bool pass, nick, user = false;
-
-	while (!approving)
-	{
-		char buf[128];
-		memset(buf, 0, sizeof(buf));
-
-
-		ssize_t bytesIn = recv(cfd, buf, sizeof(buf) - 1, 0);
-		if (bytesIn < 0)
-		{
-			std::cerr << "! error on approving client with fd: " << cfd << std::endl;
-			exit (1);
-		}
-		else
-		{
-			std::string input(buf, bytesIn);
-
-			if (!strncmp(input.c_str(), "PASS ", 5))
-			{
-				std::cout << "PASS accepted from cfd " << cfd << std::endl;
-				pass = true;
-			}
-			if (!strncmp(input.c_str(), "NICK ", 5))
-			{
-				std::cout << "NICK accepted from cfd " << cfd << std::endl;
-				client.setNick("nice_nick");
-				nick = true;
-			}
-			if (!strncmp(input.c_str(), "USER ", 5))
-			{
-				std::cout << "USER accepted from cfd " << cfd << std::endl;
-				client.setUser("nice_user");
-				user = true;
-			}
-			if (pass && nick && user)
-			{
-				std::cout << "from approve_client(), approved! " << std::endl;
-				std::cout << "from client object, NICK: " << client.getNick()  << std::endl;
-				std::cout << "from client object, USER: " << client.getUser()  << std::endl;
-				return cfd;
-			}
-		}
-
-	}
-
-	return cfd;
+	reply(cfd, "Welcome to IRC! Please introduce PASS, NICK and USER");
 }
