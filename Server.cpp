@@ -97,8 +97,8 @@ void Server::init(int port, std::string passwd)
 	_port = port;
 	_pass = passwd;
 	
-	std::cout << "port: " << _port << std::endl;
-	std::cout << "pass: " << _pass << std::endl;
+	// std::cout << "port: " << _port << std::endl;
+	// std::cout << "pass: " << _pass << std::endl;
 	
 	// AF_INET for ipv4, SOCK_STREAM for TCP connections
 	_sockfd = socket(AF_INET, SOCK_STREAM, 0);
@@ -280,7 +280,7 @@ void Server::broadcast(Client& from, const std::string& text)
 		msg.erase(msg.size() - 1);
 
 	std::ostringstream ss;
-	ss << "SOCKET #" << from.getFd() << " says: " << msg;
+	ss << "SOCKET #" << from.getFd() << " : " << msg;
 	std::string out = ss.str();
 
 	// message to the server terminal
@@ -288,11 +288,11 @@ void Server::broadcast(Client& from, const std::string& text)
 	std::cout << "- - - - -" << std::endl;
 
 	// message to all other registered clients
-	for (std::map<int, Client>::iterator it = _clientMap.begin(); it != _clientMap.end(); ++it)
-	{
-		if (it->first != from.getFd() && it->second.getSigned())
-			reply(it->first, out);
-	}
+	// for (std::map<int, Client>::iterator it = _clientMap.begin(); it != _clientMap.end(); ++it)
+	// {
+	// 	if (it->first != from.getFd() && it->second.getSigned())
+	// 		reply(it->first, out);
+	// }
 }
 
 // gets ONE complete line (no \n) from a client and:
@@ -331,8 +331,8 @@ void Server::exec_line(Client& client, const std::string& line)
 		&& !client.getNick().empty() && !client.getUser().empty())
 	{
 		client.setRegistered();
-		reply(client.getFd(), "001 " + client.getNick() + " :Welcome to IRC!");
-		std::cout << "client " << client.getFd() << " registered as " << client.getNick() << std::endl;
+		reply(client.getFd(), ":ft_irc 001 " + client.getNick() + " :Welcome to our ft_irc!");
+		std::cout << "client " << client.getFd() << " registered as '" << client.getNick() << "'" << std::endl;
 	}
 }
 
@@ -354,5 +354,5 @@ void Server::new_conn()
 	std::cout << "new client connected, at fd: " << cfd << std::endl;
 	std::cout << "- - - - -" << std::endl;
 
-	reply(cfd, "Welcome to IRC! Please introduce PASS, NICK and USER");
+	// reply(cfd, "Welcome to IRC! Please introduce PASS, NICK and USER");
 }
