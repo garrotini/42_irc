@@ -28,6 +28,6 @@ v: re clean
 	valgrind ./$(NAME) 5555 pass
 
 c:
-	telnet localhost 5555
+	nc -C localhost 5555
 
 .PHONY: all fclean clean re t v c
