@@ -32,85 +32,35 @@ for fast tests use:
 
 ## changelog
 
-### 2026-12-07 - channels: `Channel` class, JOIN, PART, PRIVMSG to a channel (branch `cmds`)
+### 2026-12-07 - channels (branch `cmds`)
 
-> This change was made with the help of an AI assistant (Claude Code). Read it before building on it.
-> It replaces the "JOIN / PART not implemented yet" and "channels not done" notes in the 2026-12-01 entry below.
+> Made with the help of an AI assistant (Claude Code). The full explanation is in [`channels.md`](channels.md).
 
-#### What works now
+**How it works**
 
-- `JOIN #chan` creates the channel if it doesn't exist; the creator becomes its **operator**. Joining an existing channel makes you a regular member.
-- `JOIN #a,#b key1,key2` joins several channels at once; the n-th key goes with the n-th channel.
-- Joining checks the channel modes: `+i` (only invited clients), `+k` (key), `+l` (member limit). The checks are written, but **nothing can turn the modes on yet** (that is `MODE`, next step).
-- After joining you get the topic (`332`, if one is set) and the member list (`353` + `366`, operators marked with `@`). Real clients use these to fill the channel window.
-- Every member sees `:<nick>!<user>@localhost JOIN #chan` when someone joins.
-- `PRIVMSG #chan :text` goes to every member except the sender. You must be a member (`404` otherwise).
-- `PART #chan [:reason]` leaves; everyone in the channel sees it. The last member out deletes the channel.
-- When a client quits or its connection drops, it is removed from all its channels and the other members get `:<nick>!<user>@localhost QUIT :Client Quit` (once, even if they share several channels). Empty channels are deleted.
+- A channel is a named group, like `#general`. Anything sent to it goes to everyone inside.
+- There is no "create channel" command: the **first `JOIN`** with a new name creates it, and that client becomes the channel's **operator** (`@`).
+- When the **last member leaves** (`PART`, `QUIT` or the connection drops), the channel is deleted.
+- The code is in `Channel.hpp` / `Channel.cpp`: a `Channel` only stores data (name, members, operators, topic, modes). The server keeps every channel in `std::map<std::string, Channel> _channels` (name -> channel), and the commands in `Commands.cpp` use it.
 
-Still stubs: `KICK`, `INVITE`, `TOPIC`, `MODE`. The `Channel` class already stores everything they need.
+**Commands**
 
-#### The `Channel` class (`Channel.hpp` / `Channel.cpp`, NEW)
-
-It only **stores** data; the commands in `Commands.cpp` decide what to do with it.
-
-| field | meaning |
+| command | what it does |
 |---|---|
-| `_name` | `"#chan"`, with the `#` |
-| `_topic` | `""` = no topic |
-| `_key` | mode `k`, `""` = no key |
-| `_limit` | mode `l`, `0` = no limit |
-| `_inviteOnly` / `_topicRestricted` | modes `i` and `t` |
-| `_members`, `_operators`, `_invited` | `std::set<int>` of **fds**, same key as `Server::_clientMap`. A set never holds the same fd twice. |
+| `JOIN #chan` | enter the channel (creates it if needed). Everyone inside sees you join, and you get the list of members |
+| `PRIVMSG #chan :text` | send a message to everyone in the channel except you. You must have joined it |
+| `PART #chan [:reason]` | leave the channel. Everyone inside sees it |
 
-Members are stored as fds and not as nicks because a nick can change (`NICK`) but the fd of a connection never does. To get a member's nick: `srv.find_by_fd(fd)->getNick()`.
-
-`forget(fd)` removes an fd from members, operators **and** invites. It is called when a client disconnects, because the OS reuses fd numbers: without it, the next client that gets the same fd would inherit the old client's invite or operator status.
-
-#### Changes per file
-
-| file | change |
-|---|---|
-| `Channel.hpp` / `Channel.cpp` (NEW) | the class above |
-| `Server.hpp` / `Server.cpp` | new member `std::map<std::string, Channel> _channels` (name -> Channel). new functions `find_by_fd()`, `find_channel()`, `create_channel()`, `remove_channel()`, `channel_send()` (send to every member, optionally except one fd). `disconnect()` now removes the client from its channels and sends `QUIT` to the others. `reply()` moved to the top of the file so `disconnect()` can use it. |
-| `Commands.cpp` | `Join::execute` and `Part::execute` written, `Privmsg::execute` handles `#channel` targets. helpers `splitComma()`, `validChannelName()`, `sendJoinInfo()`. |
-| `Client.hpp` / `Client.cpp` | `getPrefix()` returns `:nick!user@localhost`, the text in front of every message a client sends to others. |
-| `Makefile` | `Channel.cpp` added to `SRC`. |
-
-#### New replies
-
-| code | when |
-|---|---|
-| `332` | after JOIN, if the channel has a topic: `332 <nick> <chan> :<topic>` |
-| `353` / `366` | after JOIN, the member list: `353 <nick> = <chan> :@op member ...` then `366 <nick> <chan> :End of /NAMES list` |
-| `403` | JOIN with a bad channel name (must start with `#` or `&`), PART/PRIVMSG to a channel that doesn't exist |
-| `404` | PRIVMSG to a channel you are not in |
-| `442` | PART from a channel you are not in |
-| `461` | JOIN / PART without parameters (usage hint included) |
-| `471` / `473` / `475` | JOIN refused by `+l` (full) / `+i` (not invited) / `+k` (wrong key) |
-
-#### How to test
+**Try it** (two registered clients, see "How to test" below)
 
 ```
-# 3 terminals registered as alice, bob, carol (see "How to test" in the 2026-12-01 entry)
-alice: JOIN #general          -> alice gets JOIN + "353 alice = #general :@alice" + 366
-bob:   JOIN #general          -> alice sees ":bob!bob@localhost JOIN #general"
-bob:   PRIVMSG #general :hi   -> alice gets it, bob does not get his own message back
-carol: PRIVMSG #general :hey  -> 404 (carol is not in the channel)
-alice: PART #general :bye     -> alice and bob see the PART
-then close carol's / bob's terminal with ctrl+C -> the others see a QUIT
+alice: JOIN #general
+bob:   JOIN #general
+bob:   PRIVMSG #general :hi everyone   -> alice receives ":bob!bob@localhost PRIVMSG #general :hi everyone"
+alice: PART #general
 ```
 
-#### Known limitations / next steps
-
-- `KICK`, `INVITE`, `TOPIC`, `MODE` (`i t k o l`) - next step. The data is ready in `Channel`.
-- `NICK` while in channels doesn't tell the other members about the new nick yet (`:old!user@host NICK new`).
-- The `QUIT` reason is always `Client Quit` (`QUIT :reason` is not stored yet).
-- Channel names are case-sensitive (`#Chan` and `#chan` are different); IRC says they are the same.
-- An invite lets you past `+i` only, not past `+k` or `+l`.
-- If the last operator leaves, the channel stays without operator (same as real IRC servers).
-- `JOIN 0` (leave all channels) is not supported.
-- Replies still have no `:servername` prefix, and the old `SOCKET #fd says:` broadcast chat still goes to every registered client, channels or not.
+**Not done yet:** `KICK`, `INVITE`, `TOPIC` and `MODE` (the operator commands). The `Channel` class already stores what they need.
 
 ### 2026-12-01 - command system, registration, PRIVMSG to a nick (branch `cmds`)
 
@@ -124,7 +74,7 @@ then close carol's / bob's terminal with ctrl+C -> the others see a QUIT
 - Commands that are not written yet (`JOIN PART KICK INVITE TOPIC MODE`) exist as stubs that answer "not implemented yet".
 - Partial data is handled: a line that arrives in pieces (`com^Dman^Dd` test of the subject) is rebuilt before it is executed, and several lines in one packet are all executed.
 
-NOT done yet: channels, operators, KICK/INVITE/TOPIC/MODE, non-blocking sockets, signals (see "Next steps").
+NOT done yet: KICK/INVITE/TOPIC/MODE, non-blocking sockets, signals. (Channels were added on 2026-12-07, see above.)
 
 #### 2. How the server works now (read this first)
 
@@ -185,7 +135,7 @@ The three layers are separate on purpose:
 |---|---|---|
 | `001` | registration finished | `001 <nick> :Welcome to IRC!` |
 | `401` | PRIVMSG to a nick that does not exist | `401 <nick> :No such nick` |
-| `403` | PRIVMSG to `#channel` (channels not done) | `403 <chan> :No such channel` |
+| `403` | channel that doesn't exist (see 2026-12-07) | `403 <chan> :No such channel` |
 | `411` / `412` | PRIVMSG without target / without text | usage hint included |
 | `421` | unknown command, from an unregistered client (registered clients broadcast it as chat) | `421 <cmd> :Unknown command` |
 | `431` | NICK without a nick | `431 :No nickname given` |
