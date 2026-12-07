@@ -1,6 +1,14 @@
 #include "Server.hpp"
 #include "Client.hpp"
 
+// sends one IRC line (adds the \r\n) straight to a socket.
+// TODO: should go through an output buffer + select() write set (see README)
+static void reply(int fd, const std::string& msg)
+{
+	std::string out = msg + "\r\n";
+	send(fd, out.c_str(), out.size(), MSG_NOSIGNAL);
+}
+
 // cannonical form
 
 Server::Server(): _pass(""), _port(0), _sockfd(-1), _commands(buildCommands()), _maxFd(-1), _running(false) {}
@@ -29,8 +37,7 @@ int			Server::get_sockfd() { return _sockfd; }
 // methods
 
 // _clientMap is keyed by fd, so finding a client by nick means walking the map.
-// used by PRIVMSG (who is the receiver?). nicks are not unique, so with
-// duplicates this returns the first match (lowest fd)
+// used by NICK (is the nick taken?) and PRIVMSG (who is the receiver?)
 Client* Server::find_by_nick(const std::string& nick)
 {
 	for (std::map<int, Client>::iterator it = _clientMap.begin(); it != _clientMap.end(); ++it)
@@ -39,6 +46,48 @@ Client* Server::find_by_nick(const std::string& nick)
 			return &it->second;
 	}
 	return NULL;
+}
+
+Client* Server::find_by_fd(int fd)
+{
+	std::map<int, Client>::iterator it = _clientMap.find(fd);
+	if (it == _clientMap.end())
+		return NULL;
+	return &it->second;
+}
+
+// channels
+
+// TODO: IRC channel names are case-insensitive ("#Chan" == "#chan"), here they are not
+Channel* Server::find_channel(const std::string& name)
+{
+	std::map<std::string, Channel>::iterator it = _channels.find(name);
+	if (it == _channels.end())
+		return NULL;
+	return &it->second;
+}
+
+// the returned reference stays valid until the channel is removed
+// (std::map never moves its elements when others are added or erased)
+Channel& Server::create_channel(const std::string& name)
+{
+	_channels[name] = Channel(name);
+	return _channels[name];
+}
+
+void Server::remove_channel(const std::string& name)
+{
+	_channels.erase(name);
+}
+
+void Server::channel_send(const Channel& ch, const std::string& msg, int except_fd)
+{
+	const std::set<int>& members = ch.getMembers();
+	for (std::set<int>::const_iterator it = members.begin(); it != members.end(); ++it)
+	{
+		if (*it != except_fd)
+			reply(*it, msg);
+	}
 }
 
 void Server::init(int port, std::string passwd)
@@ -118,13 +167,17 @@ void Server::loop()
 			new_conn();
 
 		// check existing clients for incoming/receiving cmds or disconnect calls
-		for (int i = 0; i < static_cast<int>(_clients.size()); i++)
+		std::map<int, Client>::iterator it = _clientMap.begin();
+		while (it != _clientMap.end())
 		{
-			int sock = _clients[i];
+			int sock = it->first;
+			// move on BEFORE recv_cmd: it may disconnect this client, which erases
+			// it from the map and makes an iterator pointing at it invalid
+			++it;
 
-			// if this sockfd is in the master set, so it want to send messages
-			if (FD_ISSET(sock, &_master_dup) && recv_cmd(i))
-				i--; // client at i was erased, the next one slid into its slot
+			// select() marked this fd as readable: the client sent something
+			if (FD_ISSET(sock, &_master_dup))
+				recv_cmd(sock);
 		}
 	}
 
@@ -134,33 +187,59 @@ void Server::loop()
 
 	// send goodbye message to clients and close sockets
 	std::string goodbye = "Server is shutting down. Goodbye\r\n";
-	for (long unsigned sock = 0; sock < _clients.size(); sock++ )
+	for (std::map<int, Client>::iterator it = _clientMap.begin(); it != _clientMap.end(); ++it)
 	{
-		send(sock, goodbye.c_str(), goodbye.size(), MSG_NOSIGNAL);
-		FD_CLR(sock, &_master);
-		close(sock);
+		send(it->first, goodbye.c_str(), goodbye.size(), MSG_NOSIGNAL);
+		FD_CLR(it->first, &_master);
+		close(it->first);
 	}
-	_clients.clear();
+	_clientMap.clear();
 }
 
-// closes the client at index i of _clients and forgets everything about it.
-// callers must not use index i (or the Client reference) afterwards
-void Server::disconnect(int i)
+// closes the client's socket and erases its Client from the map.
+// before that, takes it out of every channel (empty channels are deleted) and
+// tells the other members of those channels that it quit.
+// callers must not use the Client reference afterwards (the object is gone)
+void Server::disconnect(int fd)
 {
-	int sock = _clients[i];
+	Client& client = _clientMap[fd];
+	std::string quitMsg = client.getPrefix() + " QUIT :Client Quit";
 
-	std::cout << "client " << sock << " has left" << std::endl;
+	// everyone who shares at least one channel with this client. a set, so a
+	// member of 3 common channels is told only once
+	std::set<int> peers;
+
+	std::map<std::string, Channel>::iterator it = _channels.begin();
+	while (it != _channels.end())
+	{
+		Channel& ch = it->second;
+		if (ch.isMember(fd))
+		{
+			const std::set<int>& members = ch.getMembers();
+			for (std::set<int>::const_iterator m = members.begin(); m != members.end(); ++m)
+				if (*m != fd)
+					peers.insert(*m);
+		}
+		// also drops invites: the fd number can be reused by a new client
+		ch.forget(fd);
+		if (ch.empty())
+			_channels.erase(it++);	// erase invalidates it, so move on first
+		else
+			++it;
+	}
+	for (std::set<int>::iterator p = peers.begin(); p != peers.end(); ++p)
+		reply(*p, quitMsg);
+
+	std::cout << "client " << fd << " has left" << std::endl;
 	std::cout << "- - - - -" << std::endl;
-	close(sock);
-	FD_CLR(sock, &_master);
-	_clientMap.erase(sock);
-	_clients.erase(_clients.begin() + i);
+	close(fd);
+	FD_CLR(fd, &_master);
+	_clientMap.erase(fd);
 }
 
 // reads whatever the client sent, splits it in lines and executes each one
-bool Server::recv_cmd(int i)
+void Server::recv_cmd(int sock)
 {
-	int sock = _clients[i];
 	Client& client = _clientMap[sock];
 
 	char buf[BUFF_SIZE];
@@ -168,8 +247,8 @@ bool Server::recv_cmd(int i)
 
 	if (bytesIn <= 0)
 	{
-		disconnect(i);
-		return true;
+		disconnect(sock);
+		return ;
 	}
 
 	// a line can arrive in pieces (or several lines at once), so keep a buffer
@@ -185,19 +264,10 @@ bool Server::recv_cmd(int i)
 
 		if (client.getQuit())
 		{
-			disconnect(i);
-			return true;
+			disconnect(sock);
+			return ;
 		}
 	}
-	return false;
-}
-
-// sends one IRC line (adds the \r\n) straight to a socket.
-// TODO: should go through an output buffer + select() write set (see README)
-static void reply(int fd, const std::string& msg)
-{
-	std::string out = msg + "\r\n";
-	send(fd, out.c_str(), out.size(), MSG_NOSIGNAL);
 }
 
 // the old chat: a registered client that types something that is not a command
@@ -277,7 +347,6 @@ void Server::new_conn()
 		return ;
 
 	FD_SET(cfd, &_master);
-	_clients.push_back(cfd);
 	_clientMap[cfd] = Client(cfd);
 	if (cfd > _maxFd)
 		_maxFd = cfd;

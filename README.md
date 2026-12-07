@@ -32,13 +32,93 @@ for fast tests use:
 
 ## changelog
 
+### 2026-12-07 - channels: `Channel` class, JOIN, PART, PRIVMSG to a channel (branch `cmds`)
+
+> This change was made with the help of an AI assistant (Claude Code). Read it before building on it.
+> It replaces the "JOIN / PART not implemented yet" and "channels not done" notes in the 2026-12-01 entry below.
+
+#### What works now
+
+- `JOIN #chan` creates the channel if it doesn't exist; the creator becomes its **operator**. Joining an existing channel makes you a regular member.
+- `JOIN #a,#b key1,key2` joins several channels at once; the n-th key goes with the n-th channel.
+- Joining checks the channel modes: `+i` (only invited clients), `+k` (key), `+l` (member limit). The checks are written, but **nothing can turn the modes on yet** (that is `MODE`, next step).
+- After joining you get the topic (`332`, if one is set) and the member list (`353` + `366`, operators marked with `@`). Real clients use these to fill the channel window.
+- Every member sees `:<nick>!<user>@localhost JOIN #chan` when someone joins.
+- `PRIVMSG #chan :text` goes to every member except the sender. You must be a member (`404` otherwise).
+- `PART #chan [:reason]` leaves; everyone in the channel sees it. The last member out deletes the channel.
+- When a client quits or its connection drops, it is removed from all its channels and the other members get `:<nick>!<user>@localhost QUIT :Client Quit` (once, even if they share several channels). Empty channels are deleted.
+
+Still stubs: `KICK`, `INVITE`, `TOPIC`, `MODE`. The `Channel` class already stores everything they need.
+
+#### The `Channel` class (`Channel.hpp` / `Channel.cpp`, NEW)
+
+It only **stores** data; the commands in `Commands.cpp` decide what to do with it.
+
+| field | meaning |
+|---|---|
+| `_name` | `"#chan"`, with the `#` |
+| `_topic` | `""` = no topic |
+| `_key` | mode `k`, `""` = no key |
+| `_limit` | mode `l`, `0` = no limit |
+| `_inviteOnly` / `_topicRestricted` | modes `i` and `t` |
+| `_members`, `_operators`, `_invited` | `std::set<int>` of **fds**, same key as `Server::_clientMap`. A set never holds the same fd twice. |
+
+Members are stored as fds and not as nicks because a nick can change (`NICK`) but the fd of a connection never does. To get a member's nick: `srv.find_by_fd(fd)->getNick()`.
+
+`forget(fd)` removes an fd from members, operators **and** invites. It is called when a client disconnects, because the OS reuses fd numbers: without it, the next client that gets the same fd would inherit the old client's invite or operator status.
+
+#### Changes per file
+
+| file | change |
+|---|---|
+| `Channel.hpp` / `Channel.cpp` (NEW) | the class above |
+| `Server.hpp` / `Server.cpp` | new member `std::map<std::string, Channel> _channels` (name -> Channel). new functions `find_by_fd()`, `find_channel()`, `create_channel()`, `remove_channel()`, `channel_send()` (send to every member, optionally except one fd). `disconnect()` now removes the client from its channels and sends `QUIT` to the others. `reply()` moved to the top of the file so `disconnect()` can use it. |
+| `Commands.cpp` | `Join::execute` and `Part::execute` written, `Privmsg::execute` handles `#channel` targets. helpers `splitComma()`, `validChannelName()`, `sendJoinInfo()`. |
+| `Client.hpp` / `Client.cpp` | `getPrefix()` returns `:nick!user@localhost`, the text in front of every message a client sends to others. |
+| `Makefile` | `Channel.cpp` added to `SRC`. |
+
+#### New replies
+
+| code | when |
+|---|---|
+| `332` | after JOIN, if the channel has a topic: `332 <nick> <chan> :<topic>` |
+| `353` / `366` | after JOIN, the member list: `353 <nick> = <chan> :@op member ...` then `366 <nick> <chan> :End of /NAMES list` |
+| `403` | JOIN with a bad channel name (must start with `#` or `&`), PART/PRIVMSG to a channel that doesn't exist |
+| `404` | PRIVMSG to a channel you are not in |
+| `442` | PART from a channel you are not in |
+| `461` | JOIN / PART without parameters (usage hint included) |
+| `471` / `473` / `475` | JOIN refused by `+l` (full) / `+i` (not invited) / `+k` (wrong key) |
+
+#### How to test
+
+```
+# 3 terminals registered as alice, bob, carol (see "How to test" in the 2026-12-01 entry)
+alice: JOIN #general          -> alice gets JOIN + "353 alice = #general :@alice" + 366
+bob:   JOIN #general          -> alice sees ":bob!bob@localhost JOIN #general"
+bob:   PRIVMSG #general :hi   -> alice gets it, bob does not get his own message back
+carol: PRIVMSG #general :hey  -> 404 (carol is not in the channel)
+alice: PART #general :bye     -> alice and bob see the PART
+then close carol's / bob's terminal with ctrl+C -> the others see a QUIT
+```
+
+#### Known limitations / next steps
+
+- `KICK`, `INVITE`, `TOPIC`, `MODE` (`i t k o l`) - next step. The data is ready in `Channel`.
+- `NICK` while in channels doesn't tell the other members about the new nick yet (`:old!user@host NICK new`).
+- The `QUIT` reason is always `Client Quit` (`QUIT :reason` is not stored yet).
+- Channel names are case-sensitive (`#Chan` and `#chan` are different); IRC says they are the same.
+- An invite lets you past `+i` only, not past `+k` or `+l`.
+- If the last operator leaves, the channel stays without operator (same as real IRC servers).
+- `JOIN 0` (leave all channels) is not supported.
+- Replies still have no `:servername` prefix, and the old `SOCKET #fd says:` broadcast chat still goes to every registered client, channels or not.
+
 ### 2026-12-01 - command system, registration, PRIVMSG to a nick (branch `cmds`)
 
 #### 1. What works now
 
 - A client connects, sends `PASS <password>`, `NICK <nick>`, `USER <user> 0 * :<realname>` and is registered (the server answers `001`).
 - Before registering a client can only use `PASS NICK USER QUIT`. Anything else is refused.
-- `NICK` sets the nick and can be used again later to rename. Nicks are NOT checked for uniqueness (two clients can have the same nick; `PRIVMSG` then goes to the first one).
+- `NICK` rejects a nick that is already in use (`433`), and can be used again later to rename. Re-sending your own nick is allowed. The comparison is still case-sensitive (`Bob` and `bob` count as different nicks).
 - `QUIT` disconnects the client.
 - `PRIVMSG <nick>[,<nick>...] :<text>` sends a private message to one or more users.
 - Commands that are not written yet (`JOIN PART KICK INVITE TOPIC MODE`) exist as stubs that answer "not implemented yet".
@@ -80,7 +160,7 @@ The three layers are separate on purpose:
 | `_clientMap` (`std::map<int, Client>`) | fd -> the Client object | `select()` gives us an fd, this gives us the client. The nick is only a field inside `Client`, so finding a client by nick needs `find_by_nick()` (it loops over the map). |
 | `_commands` (`CmdMap` = `std::map<std::string, Command*>`) | "JOIN" -> the `Join` object | turns the text typed by the client into the object that runs it, instead of a long `if/else` chain. |
 
-`_clients` (`std::vector<int>`) is still the list of fds that `loop()` walks. `Client::_cmds` is the list of commands that client is allowed to use right now.
+`loop()` walks `_clientMap` directly to see which clients have data (there used to be a separate `std::vector<int> _clients` with the same fds; it was removed so the fds live in only one place). `Client::_fd` is still needed: it is the other direction (Client -> fd), used to `send()` replies. `Client::_cmds` is the list of commands that client is allowed to use right now.
 
 #### 3. Changes per file
 
@@ -88,7 +168,7 @@ The three layers are separate on purpose:
 |---|---|
 | `Commands.hpp` / `Commands.cpp` (NEW) | `Command` base class with a pure virtual `execute(Server&, Client&, const Args&)` and one child class per command (`Pass Nick User Quit Join Part Privmsg Kick Invite Topic Mode`). All of them live in these two files. Also `parseLine()` and the registry `buildCommands()` / `freeCommands()`. |
 | `Client.hpp` / `Client.cpp` | new fields: `_realname`, `_cmds` (allowed commands), `_passOk`, `_quit`, `_buf` (partial line). new methods: `addCmd removeCmd hasCmd setRegistered getBuf getPassOk setPassOk getQuit setQuit getRealname setRealname getCmds`. `setRegistered()` sets `_signed`, removes `PASS`/`USER` (can't be sent twice) and adds `JOIN PART PRIVMSG KICK INVITE TOPIC MODE`. |
-| `Server.hpp` / `Server.cpp` | new members `_clientMap` and `_commands`. new functions `exec_line()`, `disconnect()`, `find_by_nick()`. `recv_cmd()` rewritten (buffer + lines + dispatch, returns true if the client was removed). `new_conn()` now only accepts and creates the Client. `approve_client()` was DELETED. |
+| `Server.hpp` / `Server.cpp` | new members `_clientMap` and `_commands` (the old `_clients` vector was removed, `loop()` iterates the map). new functions `exec_line()`, `disconnect()`, `find_by_nick()`. `recv_cmd()` rewritten (buffer + lines + dispatch, returns true if the client was removed). `new_conn()` now only accepts and creates the Client. `approve_client()` was DELETED. |
 | `Makefile` | `Commands.cpp` added to `SRC`. |
 
 #### 4. Behaviour that was removed or changed
@@ -109,6 +189,7 @@ The three layers are separate on purpose:
 | `411` / `412` | PRIVMSG without target / without text | usage hint included |
 | `421` | unknown command, from an unregistered client (registered clients broadcast it as chat) | `421 <cmd> :Unknown command` |
 | `431` | NICK without a nick | `431 :No nickname given` |
+| `433` | NICK with a nick another client already has | `433 <nick> :Nickname is already in use` |
 | `451` | command used before registering | `451 :You have not registered` |
 | `461` | not enough parameters (PASS, USER) | usage hint included |
 | `462` | PASS/USER after registering | `462 :You may not reregister` |

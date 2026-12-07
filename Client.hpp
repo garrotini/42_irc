@@ -36,6 +36,8 @@ class Client
 		bool getPassOk() const;
 		bool getQuit() const;
 		std::string& getBuf();
+		// ":nick!user@host", what other clients see in front of this client's messages
+		std::string getPrefix();
 
 		void setNick(std::string nick);
 		void setUser(std::string user);

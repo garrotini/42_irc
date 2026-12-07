@@ -49,6 +49,9 @@ bool Client::getPassOk() const { return _passOk; }
 bool Client::getQuit() const { return _quit; }
 std::string& Client::getBuf() { return _buf; }
 
+// TODO: real host (from accept()'s address) instead of "localhost"
+std::string Client::getPrefix() { return ":" + _nick + "!" + _user + "@localhost"; }
+
 void Client::setNick(std::string nick) { _nick = nick; }
 void Client::setUser(std::string user) { _user = user; }
 void Client::setRealname(std::string realname) { _realname = realname; }
