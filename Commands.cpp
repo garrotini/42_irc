@@ -141,7 +141,6 @@ void Nick::execute(Server& srv, Client& client, const Args& args)
 // hostname and servername are required by the protocol but ignored
 void User::execute(Server& srv, Client& client, const Args& args)
 {
-	// (void)srv;
 	if (args.size() < 4)
 		return srv.sendError(client, 461, "USER", ERR_NEEDMOREPARAMS);
 	client.setUser(args[0]);
