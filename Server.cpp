@@ -308,6 +308,8 @@ void Server::exec_line(Client& client, const std::string& line)
 
 	if (!parseLine(line, cmd, args))
 		return ; // empty line
+	if (cmd == "CAP" && !client.getSigned())
+		return ;
 
 	CmdMap::iterator it = _commands.find(cmd);
 	if (it == _commands.end())
