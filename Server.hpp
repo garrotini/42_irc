@@ -22,6 +22,10 @@
 
 #define BUFF_SIZE 4096
 
+#ifndef PROMISCUOUS_MODE
+#define PROMISCUOUS_MODE 0
+#endif
+
 #define ERR_NOSUCHNICK          "No such nick/channel"      // 401
 #define ERR_NOSUCHCHANNEL       "No such channel"           // 403
 #define ERR_CANNOTSENDTOCHAN    "Cannot send to channel"    // 404

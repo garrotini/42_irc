@@ -24,10 +24,14 @@ re: fclean all
 t: re clean
 	./$(NAME) 5555 pass
 
+p: re clean
+	$(CXX) $(CFLAGS) -DPROMISCUOUS_MODE=1 $(SRC) -o $(NAME)
+	./$(NAME) 5555 pass
+
 v: re clean
 	valgrind ./$(NAME) 5555 pass
 
 c:
 	nc -C localhost 5555
 
-.PHONY: all fclean clean re t v c
+.PHONY: all fclean clean re t v c p

@@ -295,6 +295,19 @@ void Server::broadcast(Client& from, const std::string& text)
 	// }
 }
 
+static void printCmd(Client& client, const std::string& cmd, const Args& args)
+{
+	const std::string& nick = client.getNick();
+	int cfd = client.getFd();
+
+	std::cout << "fd #" << cfd << ", "
+	   << (nick.empty() ? "*" : nick) << "	<- " << cmd;
+	for (size_t i = 0; i < args.size(); i++)
+		std::cout << " " << args[i];
+	std::cout << std::endl;
+}
+
+
 // gets ONE complete line (no \n) from a client and:
 //   1. parseLine splits it into cmd + args
 //   2. unknown cmd (not in _commands)      -> registered client: broadcast chat / otherwise 421
@@ -308,6 +321,10 @@ void Server::exec_line(Client& client, const std::string& line)
 
 	if (!parseLine(line, cmd, args))
 		return ; // empty line
+	
+	if (PROMISCUOUS_MODE)
+		printCmd(client, cmd, args);
+
 	if (cmd == "CAP" && !client.getSigned())
 		return ;
 
