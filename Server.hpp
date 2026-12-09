@@ -15,6 +15,7 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <arpa/inet.h>
 
 #include "Client.hpp"
 #include "Commands.hpp"

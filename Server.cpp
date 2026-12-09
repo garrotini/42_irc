@@ -375,17 +375,24 @@ void Server::sendError(Client& client, int code, const std::string& params, cons
 // TODO: set the new fd non-blocking (fcntl) and reject fd >= FD_SETSIZE
 void Server::new_conn()
 {
-	int cfd = accept(_sockfd, NULL, NULL);
+	struct sockaddr_in addr;
+	std::memset(&addr, 0, sizeof(addr));
+	socklen_t len = sizeof(addr);
+
+	// int cfd = accept(_sockfd, NULL, NULL);
+	int cfd = accept(_sockfd, (struct sockaddr*)&addr, &len);
 	if (cfd < 0)
 		return ;
 
+	char ip[INET_ADDRSTRLEN] = "127.0.0.1";
+	if (!inet_ntop(AF_INET, &addr.sin_addr, ip, sizeof(ip)))
+		std::strcpy(ip, "127.0.0.1");
+
 	FD_SET(cfd, &_master);
 	_clientMap[cfd] = Client(cfd);
+	_clientMap[cfd].setHost(ip);
 	if (cfd > _maxFd)
 		_maxFd = cfd;
 
 	std::cout << "fd #"  << cfd << " - new client connected" << std::endl;
-	// std::cout << "- - - - -" << std::endl;
-
-	// reply(cfd, "Welcome to IRC! Please introduce PASS, NICK and USER");
 }

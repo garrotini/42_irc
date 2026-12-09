@@ -20,6 +20,7 @@ class Client
 		bool		_passOk;	// sent the right PASS
 		bool		_quit;		// sent QUIT, server disconnects it after the cmd
 		std::string _buf;		// partial line waiting for its \n
+		std::string _host;
 	public:
 		Client();
 		Client(int cfd);
@@ -38,12 +39,14 @@ class Client
 		std::string& getBuf();
 		// ":nick!user@host", what other clients see in front of this client's messages
 		std::string getPrefix();
+		std::string getHost();
 
 		void setNick(std::string nick);
 		void setUser(std::string user);
 		void setRealname(std::string realname);
 		void setPassOk(bool ok);
 		void setQuit(bool quit);
+		void setHost(const std::string& host);
 
 		// allowed-cmds list
 		void addCmd(const std::string& cmd);		// no duplicates
