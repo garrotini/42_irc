@@ -1,5 +1,6 @@
 #include "Server.hpp"
 #include "Client.hpp"
+#include "Signals.hpp"
 #include <fcntl.h>
 #include <sys/select.h>
 
@@ -86,8 +87,8 @@ void Server::channel_send(const Channel& ch, const std::string& msg, int except_
 
 void Server::init(int port, std::string passwd)
 {
-	// TODO: init the handler signals!
-	
+	setupSignals();
+
 	_port = port;
 	_pass = passwd;
 	
@@ -143,9 +144,13 @@ void Server::loop()
 	_maxFd = _sockfd;
 	_running = true;
 
-	while(_running)
+	// create a running server that handles multiple conns
+	while (_running && !stopRequested())
 	{
 		_master_dup = _master;
+		struct timeval timeout;
+		timeout.tv_sec = 1;
+		timeout.tv_usec = 0;
 
 		FD_ZERO(&_writeSet);
 		for (std::map<int,Client>::iterator it = _clientMap.begin(); it != _clientMap.end(); ++ it)
@@ -154,12 +159,18 @@ void Server::loop()
 				FD_SET(it->first, &_writeSet);
 		}
 
-		int socketCount = select(_maxFd + 1, &_master_dup, &_writeSet, NULL, NULL);
+		int socketCount = select(_maxFd + 1, &_master_dup, &_writeSet, NULL, &timeout);
 		if (socketCount < 0)
 		{
+			// interrupted by a signal: not an error. go back to the while
+			// condition, which stops the loop if it was Ctrl+C / SIGQUIT / SIGTERM
+			if (errno == EINTR)
+				continue ;
 			std::cerr << "! select() failed !" << std::endl;
 			break ;
 		}
+		if (socketCount == 0)
+			continue ;
 
 		// new connection has arrived to socket 3 -> listen socket
 		if (FD_ISSET(_sockfd, &_master_dup))
@@ -188,6 +199,9 @@ void Server::loop()
 				flush(writable[i]);
 		}
 	}
+
+	if (stopRequested())
+		std::cout << "\n" << "signal received, shutting don" << std::endl;
 
 	// stop accepting new conns
 	FD_CLR(_sockfd, &_master);
@@ -303,7 +317,7 @@ void Server::exec_line(Client& client, const std::string& line)
 
 	if (!parseLine(line, cmd, args))
 		return ; // empty line
-	
+
 	if (PROMISCUOUS_MODE)
 		printCmd(client, cmd, args);
 
