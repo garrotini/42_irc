@@ -34,8 +34,6 @@ for fast tests use:
 
 ### 2026-12-09 - operator commands (branch `cmds`)
 
-> Made with the help of an AI assistant (Claude Code).
-
 Only a channel **operator** (`@`) can use these, otherwise the server answers `482`. The client that creates a channel is its first operator. All the code is in `Commands.cpp`.
 
 | command | what it does |
