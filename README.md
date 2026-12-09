@@ -32,6 +32,34 @@ for fast tests use:
 
 ## changelog
 
+### 2026-12-09 - operator commands (branch `cmds`)
+
+Only a channel **operator** (`@`) can use these, otherwise the server answers `482`. The client that creates a channel is its first operator. All the code is in `Commands.cpp`.
+
+| command | what it does |
+|---|---|
+| `KICK #chan nick [:reason]` | removes `nick` from the channel. Everyone inside sees it |
+| `INVITE nick #chan` | lets `nick` join an invite-only (`+i`) channel |
+| `TOPIC #chan` | shows the topic |
+| `TOPIC #chan :text` | changes the topic (anyone can, unless the channel is `+t`) |
+| `MODE #chan` | shows the channel's modes |
+| `MODE #chan +i` / `-i` | invite only on / off |
+| `MODE #chan +t` / `-t` | only operators can change the topic on / off |
+| `MODE #chan +k key` / `-k` | set / remove the channel password (`JOIN #chan key`) |
+| `MODE #chan +o nick` / `-o nick` | give / take operator |
+| `MODE #chan +l 10` / `-l` | set / remove the member limit |
+
+**Try it**
+
+```
+alice: JOIN #general           alice creates the channel, she is operator
+alice: MODE #general +i        invite only
+bob:   JOIN #general           -> 473 Cannot join channel (+i)
+alice: INVITE bob #general
+bob:   JOIN #general           works now
+alice: KICK #general bob :bye  bob is out
+```
+
 ### 2026-12-09 - non-blocking I/O, output buffer, real client prefix (session)
 
 **What changed**
@@ -41,7 +69,6 @@ for fast tests use:
 - **Single `select()` read+write**: `loop()` watches readable fds and writable fds (only clients with pending output) in one `select()` call.
 - **Per-client output buffer**: `Client` adds `_outBuf` (`enqueue/hasOut/outBuf/eraseOut`). `Server::queue()` buffers lines; `Server::flush()` is the only `send()` path, runs when writable, handles partial sends, and does not branch on `errno`.
 - **Safety fixes**: read loop advances iterator before `recv_cmd()` (disconnect can erase client); `recv_cmd()` disconnects on `recv == 0`, returns on `recv < 0`; numeric replies are prefixed/queued through the same path.
-
 **Files touched:** `Client.hpp/.cpp`, `Server.hpp/.cpp`, `Commands.cpp`
 
 ### 2026-12-07 - channels (branch `cmds`)
@@ -72,7 +99,7 @@ bob:   PRIVMSG #general :hi everyone   -> alice receives ":bob!bob@localhost PRI
 alice: PART #general
 ```
 
-**Not done yet:** `KICK`, `INVITE`, `TOPIC` and `MODE` (the operator commands). The `Channel` class already stores what they need.
+**Operator commands** (`KICK`, `INVITE`, `TOPIC`, `MODE`): added on 2026-12-09, see above.
 
 ### 2026-12-01 - command system, registration, PRIVMSG to a nick (branch `cmds`)
 
@@ -199,4 +226,3 @@ PRIVMSG bob :hello bob             # typed in terminal 1 -> terminal 2 shows:
 
 - [yt - Jacob Sorber - getaddrinfo](https://youtu.be/yN6EGfv5Dew)
     - we might need it for later!
-
