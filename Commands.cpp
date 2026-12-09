@@ -2,6 +2,12 @@
 #include "Server.hpp"
 #include "Client.hpp"
 
+// error texts only the channel-operator cmds use (the others are in Server.hpp)
+#define ERR_USERNOTINCHANNEL    "They aren't on that channel"   // 441
+#define ERR_USERONCHANNEL       "is already on channel"         // 443
+#define ERR_UNKNOWNMODE         "is unknown mode char to me"    // 472
+#define ERR_CHANOPRIVSNEEDED    "You're not channel operator"   // 482
+
 // helpers
 
 // splits ONE line (the \r\n may still be on it) into the cmd name and its args.
@@ -105,9 +111,22 @@ static void sendJoinInfo(Server& srv, Client& client, const Channel& ch)
 	reply(client, "366 " + client.getNick() + " " + name + " :End of /NAMES list");
 }
 
-static void notImplemented(Client& client, const std::string& name)
+// the checks every operator cmd starts with: the channel exists (403) and the
+// sender is in it (442). sends the error and returns NULL if one fails
+static Channel* channelForMember(Server& srv, Client& client, const std::string& name)
 {
-	reply(client, name + ": not implemented yet");
+	Channel* ch = srv.find_channel(name);
+	if (!ch)
+	{
+		srv.sendError(client, 403, name, ERR_NOSUCHCHANNEL);
+		return NULL;
+	}
+	if (!ch->isMember(client.getFd()))
+	{
+		srv.sendError(client, 442, name, ERR_NOTONCHANNEL);
+		return NULL;
+	}
+	return ch;
 }
 
 // registration cmds
@@ -305,28 +324,275 @@ void Privmsg::execute(Server& srv, Client& client, const Args& args)
 	}
 }
 
+// channel operator cmds
+
+// KICK <#chan> <nick>[,<nick>...] [:<reason>]
+// only an operator can kick. everyone in the channel (the kicked one included)
+// sees the KICK, then the kicked client is removed
 void Kick::execute(Server& srv, Client& client, const Args& args)
 {
-	(void)srv; (void)args;
-	notImplemented(client, "KICK");
+	if (args.size() < 2)
+		return srv.sendError(client, 461, "KICK", ERR_NEEDMOREPARAMS);
+
+	const std::string& name = args[0];
+	Channel* ch = channelForMember(srv, client, name);
+	if (!ch)
+		return ;
+	if (!ch->isOperator(client.getFd()))
+		return srv.sendError(client, 482, name, ERR_CHANOPRIVSNEEDED);
+
+	// default reason = the kicker's nick, like most servers do
+	std::string reason = (args.size() > 2 && !args[2].empty()) ? args[2] : client.getNick();
+	std::vector<std::string> nicks = splitComma(args[1]);
+
+	for (size_t i = 0; i < nicks.size(); i++)
+	{
+		Client* target = srv.find_by_nick(nicks[i]);
+		if (!target)
+		{
+			srv.sendError(client, 401, nicks[i], ERR_NOSUCHNICK);
+			continue ;
+		}
+		if (!ch->isMember(target->getFd()))
+		{
+			srv.sendError(client, 441, nicks[i] + " " + name, ERR_USERNOTINCHANNEL);
+			continue ;
+		}
+		srv.channel_send(*ch, client.getPrefix() + " KICK " + name + " "
+			+ target->getNick() + " :" + reason, -1);
+		ch->removeMember(target->getFd());
+	}
+	// only possible if the operator kicked themselves and was the last one
+	if (ch->empty())
+		srv.remove_channel(name);
 }
 
+// INVITE <nick> <#chan>
+// lets <nick> join the channel even if it is +i. on a +i channel only an
+// operator can invite. the invite is used up by the JOIN (see Join::execute)
 void Invite::execute(Server& srv, Client& client, const Args& args)
 {
-	(void)srv; (void)args;
-	notImplemented(client, "INVITE");
+	if (args.size() < 2)
+		return srv.sendError(client, 461, "INVITE", ERR_NEEDMOREPARAMS);
+
+	const std::string& nick = args[0];
+	const std::string& name = args[1];
+
+	Client* target = srv.find_by_nick(nick);
+	if (!target || !target->getSigned())
+		return srv.sendError(client, 401, nick, ERR_NOSUCHNICK);
+	Channel* ch = channelForMember(srv, client, name);
+	if (!ch)
+		return ;
+	if (ch->isInviteOnly() && !ch->isOperator(client.getFd()))
+		return srv.sendError(client, 482, name, ERR_CHANOPRIVSNEEDED);
+	if (ch->isMember(target->getFd()))
+		return srv.sendError(client, 443, target->getNick() + " " + name, ERR_USERONCHANNEL);
+
+	ch->invite(target->getFd());
+	// 341 RPL_INVITING confirms to the inviter, the target gets the INVITE
+	reply(client, "341 " + client.getNick() + " " + target->getNick() + " " + name);
+	reply(*target, client.getPrefix() + " INVITE " + target->getNick() + " :" + name);
 }
 
+// TOPIC <#chan>            -> shows the topic (331 none / 332 topic)
+// TOPIC <#chan> :<topic>   -> sets it ("TOPIC #chan :" clears it)
+// with mode +t only operators can set it
 void Topic::execute(Server& srv, Client& client, const Args& args)
 {
-	(void)srv; (void)args;
-	notImplemented(client, "TOPIC");
+	if (args.empty())
+		return srv.sendError(client, 461, "TOPIC", ERR_NEEDMOREPARAMS);
+
+	const std::string& name = args[0];
+	Channel* ch = channelForMember(srv, client, name);
+	if (!ch)
+		return ;
+
+	// only reading the topic
+	if (args.size() < 2)
+	{
+		if (ch->getTopic().empty())
+			reply(client, "331 " + client.getNick() + " " + name + " :No topic is set");
+		else
+			reply(client, "332 " + client.getNick() + " " + name + " :" + ch->getTopic());
+		return ;
+	}
+
+	if (ch->isTopicRestricted() && !ch->isOperator(client.getFd()))
+		return srv.sendError(client, 482, name, ERR_CHANOPRIVSNEEDED);
+	ch->setTopic(args[1]);
+	srv.channel_send(*ch, client.getPrefix() + " TOPIC " + name + " :" + args[1], -1);
 }
 
+// "+itk secret" style string with the channel's current modes, for 324
+static std::string currentModes(const Channel& ch)
+{
+	std::string modes = "+";
+	std::string params;
+
+	if (ch.isInviteOnly())
+		modes += "i";
+	if (ch.isTopicRestricted())
+		modes += "t";
+	if (!ch.getKey().empty())
+	{
+		modes += "k";
+		params += " " + ch.getKey();
+	}
+	if (ch.getLimit() > 0)
+	{
+		std::ostringstream oss;
+		oss << ch.getLimit();
+		modes += "l";
+		params += " " + oss.str();
+	}
+	return modes + params;
+}
+
+// MODE <#chan>                          -> shows the modes (324)
+// MODE <#chan> <+|-modes> [params...]   -> changes them (operators only)
+//   i        invite only               (no param)
+//   t        only ops change the topic (no param)
+//   k <key>  channel password          (+k needs the key, -k removes it)
+//   o <nick> give / take operator      (always needs a nick)
+//   l <n>    member limit              (+l needs the number, -l removes it)
+// e.g. "MODE #c +ik-l secret": +i, +k with key "secret", -l
+// the params are used in order, one per mode that needs one. everyone in the
+// channel sees one MODE line with the changes that really happened
 void Mode::execute(Server& srv, Client& client, const Args& args)
 {
-	(void)srv; (void)args;
-	notImplemented(client, "MODE");
+	if (args.empty())
+		return srv.sendError(client, 461, "MODE", ERR_NEEDMOREPARAMS);
+
+	const std::string& name = args[0];
+
+	// user modes ("MODE bob +i", sent automatically by clients like HexChat)
+	// are not part of the subject: ignored
+	if (name[0] != '#' && name[0] != '&')
+		return ;
+
+	Channel* ch = srv.find_channel(name);
+	if (!ch)
+		return srv.sendError(client, 403, name, ERR_NOSUCHCHANNEL);
+
+	// only asking for the modes
+	if (args.size() < 2)
+		return reply(client, "324 " + client.getNick() + " " + name + " " + currentModes(*ch));
+
+	// clients ask for the ban list on join ("MODE #c b"): we have no bans, the list is empty
+	if (args[1] == "b" || args[1] == "+b")
+		return reply(client, "368 " + client.getNick() + " " + name + " :End of channel ban list");
+
+	if (!ch->isMember(client.getFd()))
+		return srv.sendError(client, 442, name, ERR_NOTONCHANNEL);
+	if (!ch->isOperator(client.getFd()))
+		return srv.sendError(client, 482, name, ERR_CHANOPRIVSNEEDED);
+
+	const std::string& modes = args[1];
+	size_t next = 2;			// index in args of the next mode param
+	bool adding = true;			// last sign seen: '+' or '-'
+	char lastSign = 0;			// last sign written to 'applied'
+	std::string applied;		// changes that happened, e.g. "+o-k"
+	std::string appliedParams;	// their params, e.g. " bob"
+
+	for (size_t i = 0; i < modes.size(); i++)
+	{
+		char m = modes[i];
+		if (m == '+' || m == '-')
+		{
+			adding = (m == '+');
+			continue ;
+		}
+
+		std::string param;
+		if (m == 'i')
+			ch->setInviteOnly(adding);
+		else if (m == 't')
+			ch->setTopicRestricted(adding);
+		else if (m == 'k')
+		{
+			if (adding)
+			{
+				if (next >= args.size() || args[next].empty())
+				{
+					srv.sendError(client, 461, "MODE +k", ERR_NEEDMOREPARAMS);
+					continue ;
+				}
+				param = args[next++];
+				ch->setKey(param);
+			}
+			else
+			{
+				if (next < args.size())
+					next++;		// "-k <key>": clients often send the key, skip it
+				ch->setKey("");
+			}
+		}
+		else if (m == 'l')
+		{
+			if (adding)
+			{
+				if (next >= args.size())
+				{
+					srv.sendError(client, 461, "MODE +l", ERR_NEEDMOREPARAMS);
+					continue ;
+				}
+				long limit = std::atol(args[next++].c_str());
+				if (limit <= 0)
+					continue ;	// "+l 0" or "+l abc": ignored
+				std::ostringstream oss;
+				oss << limit;
+				param = oss.str();
+				ch->setLimit(limit);
+			}
+			else
+				ch->setLimit(0);
+		}
+		else if (m == 'o')
+		{
+			if (next >= args.size())
+			{
+				srv.sendError(client, 461, "MODE o", ERR_NEEDMOREPARAMS);
+				continue ;
+			}
+			std::string nick = args[next++];
+			Client* target = srv.find_by_nick(nick);
+			if (!target)
+			{
+				srv.sendError(client, 401, nick, ERR_NOSUCHNICK);
+				continue ;
+			}
+			if (!ch->isMember(target->getFd()))
+			{
+				srv.sendError(client, 441, nick + " " + name, ERR_USERNOTINCHANNEL);
+				continue ;
+			}
+			if (adding)
+				ch->addOperator(target->getFd());
+			else
+				ch->removeOperator(target->getFd());
+			param = target->getNick();
+		}
+		else
+		{
+			srv.sendError(client, 472, std::string(1, m), ERR_UNKNOWNMODE);
+			continue ;
+		}
+
+		// remember the change so the members can be told about it
+		char sign = adding ? '+' : '-';
+		if (sign != lastSign)
+		{
+			applied += sign;
+			lastSign = sign;
+		}
+		applied += m;
+		if (!param.empty())
+			appliedParams += " " + param;
+	}
+
+	if (!applied.empty())
+		srv.channel_send(*ch, client.getPrefix() + " MODE " + name + " " + applied + appliedParams, -1);
 }
 
 // registry
