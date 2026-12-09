@@ -1,13 +1,7 @@
 #include "Server.hpp"
 #include "Client.hpp"
-
-// sends one IRC line (adds the \r\n) straight to a socket.
-// TODO: should go through an output buffer + select() write set (see README)
-static void reply(int fd, const std::string& msg)
-{
-	std::string out = msg + "\r\n";
-	send(fd, out.c_str(), out.size(), MSG_NOSIGNAL);
-}
+#include <fcntl.h>
+#include <sys/select.h>
 
 // cannonical form
 
@@ -86,7 +80,7 @@ void Server::channel_send(const Channel& ch, const std::string& msg, int except_
 	for (std::set<int>::const_iterator it = members.begin(); it != members.end(); ++it)
 	{
 		if (*it != except_fd)
-			reply(*it, msg);
+			queue(*it, msg);
 	}
 }
 
@@ -97,17 +91,17 @@ void Server::init(int port, std::string passwd)
 	_port = port;
 	_pass = passwd;
 	
-	// std::cout << "port: " << _port << std::endl;
-	// std::cout << "pass: " << _pass << std::endl;
-	
 	// AF_INET for ipv4, SOCK_STREAM for TCP connections
 	_sockfd = socket(AF_INET, SOCK_STREAM, 0);
-
-	(void)passwd;
 
 	if (_sockfd < 0)
 	{
 		std::cerr << "! socket error !" << std::endl;
+		exit (1);
+	}
+	if (fcntl(_sockfd, F_SETFL, O_NONBLOCK) < 0)
+	{
+		std::cerr << "! fcntl error !" << std::endl;
 		exit (1);
 	}
 
@@ -144,24 +138,29 @@ void Server::loop()
 	std::cout << "- - - - -" << std::endl;
 
 	FD_ZERO(&_master);
-	
-	FD_SET(_sockfd, &_master); // add the listening sock to the master set
+	FD_SET(_sockfd, &_master);
 
 	_maxFd = _sockfd;
 	_running = true;
 
-	// create a running server that handles multiple conns
 	while(_running)
 	{
 		_master_dup = _master;
 
-		int socketCount = select(_maxFd + 1, &_master_dup, NULL, NULL, NULL);
+		FD_ZERO(&_writeSet);
+		for (std::map<int,Client>::iterator it = _clientMap.begin(); it != _clientMap.end(); ++ it)
+		{
+			if (it->second.hasOut())
+				FD_SET(it->first, &_writeSet);
+		}
+
+		int socketCount = select(_maxFd + 1, &_master_dup, &_writeSet, NULL, NULL);
 		if (socketCount < 0)
 		{
 			std::cerr << "! select() failed !" << std::endl;
 			break ;
 		}
-		
+
 		// new connection has arrived to socket 3 -> listen socket
 		if (FD_ISSET(_sockfd, &_master_dup))
 			new_conn();
@@ -171,13 +170,22 @@ void Server::loop()
 		while (it != _clientMap.end())
 		{
 			int sock = it->first;
-			// move on BEFORE recv_cmd: it may disconnect this client, which erases
-			// it from the map and makes an iterator pointing at it invalid
-			++it;
-
-			// select() marked this fd as readable: the client sent something
+			++it; // advance before, because recv_cmd() may erase this client
 			if (FD_ISSET(sock, &_master_dup))
 				recv_cmd(sock);
+		}
+
+		std::vector<int> writable;
+		for (std::map<int,Client>::iterator wit = _clientMap.begin(); wit != _clientMap.end(); ++wit)
+		{
+			if (FD_ISSET(wit->first, &_writeSet))
+				writable.push_back(wit->first);
+		}
+
+		for (size_t i = 0; i < writable.size(); ++i)
+		{
+			if (_clientMap.count(writable[i]))
+				flush(writable[i]);
 		}
 	}
 
@@ -185,14 +193,12 @@ void Server::loop()
 	FD_CLR(_sockfd, &_master);
 	close(_sockfd);
 
-	// send goodbye message to clients and close sockets
-	std::string goodbye = "Server is shutting down. Goodbye\r\n";
 	for (std::map<int, Client>::iterator it = _clientMap.begin(); it != _clientMap.end(); ++it)
 	{
-		send(it->first, goodbye.c_str(), goodbye.size(), MSG_NOSIGNAL);
 		FD_CLR(it->first, &_master);
 		close(it->first);
 	}
+
 	_clientMap.clear();
 }
 
@@ -228,10 +234,9 @@ void Server::disconnect(int fd)
 			++it;
 	}
 	for (std::set<int>::iterator p = peers.begin(); p != peers.end(); ++p)
-		reply(*p, quitMsg);
+		queue(*p, quitMsg);
 
 	std::cout << "fd #" << fd << " has left" << std::endl;
-	// std::cout << "- - - - -" << std::endl;
 	close(fd);
 	FD_CLR(fd, &_master);
 	_clientMap.erase(fd);
@@ -245,11 +250,13 @@ void Server::recv_cmd(int sock)
 	char buf[BUFF_SIZE];
 	ssize_t bytesIn = recv(sock, buf, sizeof(buf), 0);
 
-	if (bytesIn <= 0)
+	if (!bytesIn)
 	{
 		disconnect(sock);
 		return ;
 	}
+	if (bytesIn < 0)
+		return ;
 
 	// a line can arrive in pieces (or several lines at once), so keep a buffer
 	client.getBuf().append(buf, bytesIn);
@@ -268,31 +275,6 @@ void Server::recv_cmd(int sock)
 			return ;
 		}
 	}
-}
-
-// the old chat: a registered client that types something that is not a command
-// ("hello everyone") sends it to every other registered client.
-// unregistered clients are skipped on purpose, they haven't given the password
-void Server::broadcast(Client& from, const std::string& text)
-{
-	std::string msg = text;
-	while (!msg.empty() && (msg[msg.size() - 1] == '\r' || msg[msg.size() - 1] == '\n'))
-		msg.erase(msg.size() - 1);
-
-	std::ostringstream ss;
-	ss << "fd #" << from.getFd() << " : '" << msg << "'";
-	std::string out = ss.str();
-
-	// message to the server terminal
-	std::cout << out << std::endl;
-	std::cout << "- - - - -" << std::endl;
-
-	// message to all other registered clients
-	// for (std::map<int, Client>::iterator it = _clientMap.begin(); it != _clientMap.end(); ++it)
-	// {
-	// 	if (it->first != from.getFd() && it->second.getSigned())
-	// 		reply(it->first, out);
-	// }
 }
 
 static void printCmd(Client& client, const std::string& cmd, const Args& args)
@@ -325,24 +307,17 @@ void Server::exec_line(Client& client, const std::string& line)
 	if (PROMISCUOUS_MODE)
 		printCmd(client, cmd, args);
 
-	if (cmd == "CAP" && !client.getSigned())
+	if (cmd == "CAP" && !client.getSigned()) // ignore CAP request from HexChat before registration
 		return ;
 
 	CmdMap::iterator it = _commands.find(cmd);
 	if (it == _commands.end())
-	{
-		// if (client.getSigned())
-		// 	return broadcast(client, line);
-		// return reply(client.getFd(), ":ft_irc 421 " + cmd + " :Unknown command");
 		return sendError(client, 421, cmd, ERR_UNKNOWNCOMMAND);
-	}
 
 	if (!client.hasCmd(cmd))
 	{
 		if (client.getSigned())
 			return sendError(client, 462, "", ERR_ALREADYREGISTRED);
-			// return reply(client.getFd(), "462 :You may not reregister");
-		// return reply(client.getFd(), "451 :You have not registered");
 		return sendError(client, 451, "", ERR_NOTREGISTERED);
 	}
 
@@ -353,7 +328,7 @@ void Server::exec_line(Client& client, const std::string& line)
 		&& !client.getNick().empty() && !client.getUser().empty())
 	{
 		client.setRegistered();
-		reply(client.getFd(), ":ft_irc 001 " + client.getNick() + " :Welcome to our ft_irc!");
+		queue(client.getFd(), ":ft_irc 001 " + client.getNick() + " :Welcome to our ft_irc!");
 		std::cout << "fd #" << client.getFd() << " - registered as " << client.getNick() << std::endl;
 	}
 }
@@ -366,23 +341,35 @@ void Server::sendError(Client& client, int code, const std::string& params, cons
 	if (!params.empty())
 		oss << " " << params;
 	oss << " :" << msg;
-	reply(client.getFd(), oss.str());
+	queue(client.getFd(), oss.str());
 }
 
-// called when select() says the listening socket is readable = someone is connecting.
-// creates the Client object; it stays unregistered until PASS/NICK/USER arrive
-// through recv_cmd -> exec_line
-// TODO: set the new fd non-blocking (fcntl) and reject fd >= FD_SETSIZE
 void Server::new_conn()
 {
 	struct sockaddr_in addr;
 	std::memset(&addr, 0, sizeof(addr));
 	socklen_t len = sizeof(addr);
 
-	// int cfd = accept(_sockfd, NULL, NULL);
 	int cfd = accept(_sockfd, (struct sockaddr*)&addr, &len);
 	if (cfd < 0)
+	{
+		std::cerr << "! error accepting client" << std::endl;
 		return ;
+	}
+
+	if (cfd >= FD_SETSIZE)
+	{
+		close(cfd);
+		std::cerr << "! client closed because cfd >= FD_SETSIZE" << std::endl;
+		return ;
+	}
+
+	if (fcntl(cfd, F_SETFL, O_NONBLOCK) < 0)
+	{
+		close(cfd);
+		std::cerr << "! error setting client fcntl to NONBLOCK" << std::endl;
+		return ;
+	}
 
 	char ip[INET_ADDRSTRLEN] = "127.0.0.1";
 	if (!inet_ntop(AF_INET, &addr.sin_addr, ip, sizeof(ip)))
@@ -395,4 +382,27 @@ void Server::new_conn()
 		_maxFd = cfd;
 
 	std::cout << "fd #"  << cfd << " - new client connected" << std::endl;
+}
+
+void Server::queue(int fd, const std::string &msg)
+{
+	Client *c = find_by_fd(fd);
+	if (!c)
+		return ;
+	c->enqueue(msg);
+}
+
+void Server::flush(int fd)
+{
+	Client *c = find_by_fd(fd);
+	if (!c || !c->hasOut())
+		return ;
+	std::string &buf = c->outBuf();
+	ssize_t n = send(fd, &buf[0], buf.size(), MSG_NOSIGNAL);
+	if ( n <= 0)
+	{
+		disconnect(fd);
+		return ;
+	}
+	c->eraseOut(static_cast<size_t>(n));
 }

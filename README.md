@@ -32,6 +32,18 @@ for fast tests use:
 
 ## changelog
 
+### 2026-12-09 - non-blocking I/O, output buffer, real client prefix (session)
+
+**What changed**
+
+- **Real client prefix**: `new_conn()` captures peer IP (`accept()` + `inet_ntop`) and stores it in `Client` (`_host`). `getPrefix()` now returns `:nick!user@host` (fallback `localhost`).
+- **Non-blocking sockets**: listening and accepted client fds set with `fcntl(fd, F_SETFL, O_NONBLOCK)` only; `new_conn()` rejects `fd >= FD_SETSIZE`.
+- **Single `select()` read+write**: `loop()` watches readable fds and writable fds (only clients with pending output) in one `select()` call.
+- **Per-client output buffer**: `Client` adds `_outBuf` (`enqueue/hasOut/outBuf/eraseOut`). `Server::queue()` buffers lines; `Server::flush()` is the only `send()` path, runs when writable, handles partial sends, and does not branch on `errno`.
+- **Safety fixes**: read loop advances iterator before `recv_cmd()` (disconnect can erase client); `recv_cmd()` disconnects on `recv == 0`, returns on `recv < 0`; numeric replies are prefixed/queued through the same path.
+
+**Files touched:** `Client.hpp/.cpp`, `Server.hpp/.cpp`, `Commands.cpp`
+
 ### 2026-12-07 - channels (branch `cmds`)
 
 > Made with the help of an AI assistant (Claude Code). The full explanation is in [`channels.md`](channels.md).
