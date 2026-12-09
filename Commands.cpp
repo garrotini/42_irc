@@ -8,6 +8,18 @@
 #define ERR_UNKNOWNMODE         "is unknown mode char to me"    // 472
 #define ERR_CHANOPRIVSNEEDED    "You're not channel operator"   // 482
 
+// sends one IRC line to a client (adds the \r\n)
+// TODO: same as Server.cpp reply(): should use an output buffer
+static void reply(Client& client, const std::string& msg)
+{
+	// numerics are server-originated: give them the server prefix. relayed
+	// messages (e.g. ":nick!user@host PRIVMSG ...") already carry their own.
+	std::string out = msg;
+	if (!out.empty() && out[0] >= '0' && out[0] <= '9')
+		out = ":ft_irc " + out;
+	client.enqueue(out);
+}
+
 // helpers
 
 // splits ONE line (the \r\n may still be on it) into the cmd name and its args.
@@ -45,18 +57,6 @@ bool parseLine(const std::string& line, std::string& cmd, Args& args)
 	return true;
 }
 
-// sends one IRC line to a client (adds the \r\n)
-// TODO: same as Server.cpp reply(): should use an output buffer
-static void reply(Client& client, const std::string& msg)
-{
-	// numerics are server-originated: give them the server prefix. relayed
-	// messages (e.g. ":nick!user@host PRIVMSG ...") already carry their own.
-	std::string out = msg;
-	if (!out.empty() && out[0] >= '0' && out[0] <= '9')
-		out = ":ft_irc " + out;
-	out += "\r\n";
-	send(client.getFd(), out.c_str(), out.size(), MSG_NOSIGNAL);
-}
 
 // "a,b,,c" -> ["a", "b", "c"] (empty parts are skipped)
 static std::vector<std::string> splitComma(const std::string& s)
@@ -91,8 +91,11 @@ static void sendJoinInfo(Server& srv, Client& client, const Channel& ch)
 {
 	const std::string& name = ch.getName();
 
+	// if (!ch.getTopic().empty())
+	// 	reply(client, "332 " + client.getNick() + " " + name + " :" + ch.getTopic());
 	if (!ch.getTopic().empty())
 		reply(client, "332 " + client.getNick() + " " + name + " :" + ch.getTopic());
+
 
 	std::string names;
 	const std::set<int>& members = ch.getMembers();
