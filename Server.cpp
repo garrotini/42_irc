@@ -97,8 +97,8 @@ void Server::init(int port, std::string passwd)
 	_port = port;
 	_pass = passwd;
 	
-	std::cout << "port: " << _port << std::endl;
-	std::cout << "pass: " << _pass << std::endl;
+	// std::cout << "port: " << _port << std::endl;
+	// std::cout << "pass: " << _pass << std::endl;
 	
 	// AF_INET for ipv4, SOCK_STREAM for TCP connections
 	_sockfd = socket(AF_INET, SOCK_STREAM, 0);
@@ -230,8 +230,8 @@ void Server::disconnect(int fd)
 	for (std::set<int>::iterator p = peers.begin(); p != peers.end(); ++p)
 		reply(*p, quitMsg);
 
-	std::cout << "client " << fd << " has left" << std::endl;
-	std::cout << "- - - - -" << std::endl;
+	std::cout << "fd #" << fd << " has left" << std::endl;
+	// std::cout << "- - - - -" << std::endl;
 	close(fd);
 	FD_CLR(fd, &_master);
 	_clientMap.erase(fd);
@@ -280,7 +280,7 @@ void Server::broadcast(Client& from, const std::string& text)
 		msg.erase(msg.size() - 1);
 
 	std::ostringstream ss;
-	ss << "SOCKET #" << from.getFd() << " says: " << msg;
+	ss << "fd #" << from.getFd() << " : '" << msg << "'";
 	std::string out = ss.str();
 
 	// message to the server terminal
@@ -288,12 +288,25 @@ void Server::broadcast(Client& from, const std::string& text)
 	std::cout << "- - - - -" << std::endl;
 
 	// message to all other registered clients
-	for (std::map<int, Client>::iterator it = _clientMap.begin(); it != _clientMap.end(); ++it)
-	{
-		if (it->first != from.getFd() && it->second.getSigned())
-			reply(it->first, out);
-	}
+	// for (std::map<int, Client>::iterator it = _clientMap.begin(); it != _clientMap.end(); ++it)
+	// {
+	// 	if (it->first != from.getFd() && it->second.getSigned())
+	// 		reply(it->first, out);
+	// }
 }
+
+static void printCmd(Client& client, const std::string& cmd, const Args& args)
+{
+	const std::string& nick = client.getNick();
+	int cfd = client.getFd();
+
+	std::cout << "fd #" << cfd << ", "
+	   << (nick.empty() ? "*" : nick) << "	<- " << cmd;
+	for (size_t i = 0; i < args.size(); i++)
+		std::cout << " " << args[i];
+	std::cout << std::endl;
+}
+
 
 // gets ONE complete line (no \n) from a client and:
 //   1. parseLine splits it into cmd + args
@@ -308,20 +321,29 @@ void Server::exec_line(Client& client, const std::string& line)
 
 	if (!parseLine(line, cmd, args))
 		return ; // empty line
+	
+	if (PROMISCUOUS_MODE)
+		printCmd(client, cmd, args);
+
+	if (cmd == "CAP" && !client.getSigned())
+		return ;
 
 	CmdMap::iterator it = _commands.find(cmd);
 	if (it == _commands.end())
 	{
-		if (client.getSigned())
-			return broadcast(client, line);
-		return reply(client.getFd(), "421 " + cmd + " :Unknown command");
+		// if (client.getSigned())
+		// 	return broadcast(client, line);
+		// return reply(client.getFd(), ":ft_irc 421 " + cmd + " :Unknown command");
+		return sendError(client, 421, cmd, ERR_UNKNOWNCOMMAND);
 	}
 
 	if (!client.hasCmd(cmd))
 	{
 		if (client.getSigned())
-			return reply(client.getFd(), "462 :You may not reregister");
-		return reply(client.getFd(), "451 :You have not registered");
+			return sendError(client, 462, "", ERR_ALREADYREGISTRED);
+			// return reply(client.getFd(), "462 :You may not reregister");
+		// return reply(client.getFd(), "451 :You have not registered");
+		return sendError(client, 451, "", ERR_NOTREGISTERED);
 	}
 
 	it->second->execute(*this, client, args);
@@ -331,9 +353,20 @@ void Server::exec_line(Client& client, const std::string& line)
 		&& !client.getNick().empty() && !client.getUser().empty())
 	{
 		client.setRegistered();
-		reply(client.getFd(), "001 " + client.getNick() + " :Welcome to IRC!");
-		std::cout << "client " << client.getFd() << " registered as " << client.getNick() << std::endl;
+		reply(client.getFd(), ":ft_irc 001 " + client.getNick() + " :Welcome to our ft_irc!");
+		std::cout << "fd #" << client.getFd() << " - registered as " << client.getNick() << std::endl;
 	}
+}
+
+void Server::sendError(Client& client, int code, const std::string& params, const std::string& msg)
+{
+	std::ostringstream oss;
+	oss << ":ft_irc " << code << " "
+		<< (client.getNick().empty() ? "*" : client.getNick());
+	if (!params.empty())
+		oss << " " << params;
+	oss << " :" << msg;
+	reply(client.getFd(), oss.str());
 }
 
 // called when select() says the listening socket is readable = someone is connecting.
@@ -351,8 +384,8 @@ void Server::new_conn()
 	if (cfd > _maxFd)
 		_maxFd = cfd;
 
-	std::cout << "new client connected, at fd: " << cfd << std::endl;
-	std::cout << "- - - - -" << std::endl;
+	std::cout << "fd #"  << cfd << " - new client connected" << std::endl;
+	// std::cout << "- - - - -" << std::endl;
 
-	reply(cfd, "Welcome to IRC! Please introduce PASS, NICK and USER");
+	// reply(cfd, "Welcome to IRC! Please introduce PASS, NICK and USER");
 }
