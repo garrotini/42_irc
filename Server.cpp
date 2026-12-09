@@ -1,5 +1,6 @@
 #include "Server.hpp"
 #include "Client.hpp"
+#include "Signals.hpp"
 
 // sends one IRC line (adds the \r\n) straight to a socket.
 // TODO: should go through an output buffer + select() write set (see README)
@@ -92,8 +93,8 @@ void Server::channel_send(const Channel& ch, const std::string& msg, int except_
 
 void Server::init(int port, std::string passwd)
 {
-	// TODO: init the handler signals!
-	
+	setupSignals();
+
 	_port = port;
 	_pass = passwd;
 	
@@ -151,17 +152,26 @@ void Server::loop()
 	_running = true;
 
 	// create a running server that handles multiple conns
-	while(_running)
+	while (_running && !stopRequested())
 	{
 		_master_dup = _master;
+		struct timeval timeout;
+		timeout.tv_sec = 1;
+		timeout.tv_usec = 0;
 
-		int socketCount = select(_maxFd + 1, &_master_dup, NULL, NULL, NULL);
+		int socketCount = select(_maxFd + 1, &_master_dup, NULL, NULL, &timeout);
 		if (socketCount < 0)
 		{
+			// interrupted by a signal: not an error. go back to the while
+			// condition, which stops the loop if it was Ctrl+C / SIGQUIT / SIGTERM
+			if (errno == EINTR)
+				continue ;
 			std::cerr << "! select() failed !" << std::endl;
 			break ;
 		}
-		
+		if (socketCount == 0)
+			continue ;
+
 		// new connection has arrived to socket 3 -> listen socket
 		if (FD_ISSET(_sockfd, &_master_dup))
 			new_conn();
@@ -180,6 +190,9 @@ void Server::loop()
 				recv_cmd(sock);
 		}
 	}
+
+	if (stopRequested())
+		std::cout << "\n" << "signal received, shutting don" << std::endl;
 
 	// stop accepting new conns
 	FD_CLR(_sockfd, &_master);

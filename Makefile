@@ -1,6 +1,6 @@
 
 NAME = ircserv
-SRC	= Channel.cpp Client.cpp Commands.cpp Server.cpp main.cpp
+SRC	= Channel.cpp Client.cpp Commands.cpp Server.cpp Signals.cpp main.cpp
 OBJ	= $(SRC:.cpp=.o)
 CFLAGS 	= -Wall -Wextra -Werror -std=c++98
 CXX	= c++
