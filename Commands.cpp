@@ -2,6 +2,18 @@
 #include "Server.hpp"
 #include "Client.hpp"
 
+// sends one IRC line to a client (adds the \r\n)
+// TODO: same as Server.cpp reply(): should use an output buffer
+static void reply(Client& client, const std::string& msg)
+{
+	// numerics are server-originated: give them the server prefix. relayed
+	// messages (e.g. ":nick!user@host PRIVMSG ...") already carry their own.
+	std::string out = msg;
+	if (!out.empty() && out[0] >= '0' && out[0] <= '9')
+		out = ":ft_irc " + out;
+	client.enqueue(out);
+}
+
 // helpers
 
 // splits ONE line (the \r\n may still be on it) into the cmd name and its args.
@@ -39,13 +51,6 @@ bool parseLine(const std::string& line, std::string& cmd, Args& args)
 	return true;
 }
 
-// sends one IRC line to a client (adds the \r\n)
-// TODO: same as Server.cpp reply(): should use an output buffer
-static void reply(Client& client, const std::string& msg)
-{
-	std::string out = msg + "\r\n";
-	send(client.getFd(), out.c_str(), out.size(), MSG_NOSIGNAL);
-}
 
 // "a,b,,c" -> ["a", "b", "c"] (empty parts are skipped)
 static std::vector<std::string> splitComma(const std::string& s)
@@ -80,8 +85,11 @@ static void sendJoinInfo(Server& srv, Client& client, const Channel& ch)
 {
 	const std::string& name = ch.getName();
 
+	// if (!ch.getTopic().empty())
+	// 	reply(client, "332 " + client.getNick() + " " + name + " :" + ch.getTopic());
 	if (!ch.getTopic().empty())
 		reply(client, "332 " + client.getNick() + " " + name + " :" + ch.getTopic());
+
 
 	std::string names;
 	const std::set<int>& members = ch.getMembers();
@@ -112,9 +120,9 @@ static void notImplemented(Client& client, const std::string& name)
 void Pass::execute(Server& srv, Client& client, const Args& args)
 {
 	if (args.empty())
-		return reply(client, "461 PASS :Not enough parameters");
+		return srv.sendError(client, 461, "PASS", ERR_NEEDMOREPARAMS);
 	if (args[0] != srv.get_pass())
-		return reply(client, "464 :Password incorrect. Authenticate with the server's password: PASS <password>");
+		return srv.sendError(client, 464, "", ERR_PASSWDMISMATCH);
 	client.setPassOk(true);
 }
 
@@ -123,12 +131,12 @@ void Pass::execute(Server& srv, Client& client, const Args& args)
 void Nick::execute(Server& srv, Client& client, const Args& args)
 {
 	if (args.empty())
-		return reply(client, "431 :No nickname given");
+		return srv.sendError(client, 431, "", ERR_NONICKNAMEGIVEN);
 	// TODO: check nick is valid (allowed characters, length) and compare
 	// case-insensitively (IRC treats "Bob" and "bob" as the same nick)
 	Client* other = srv.find_by_nick(args[0]);
 	if (other && other != &client) // re-sending your own nick is fine
-		return reply(client, "433 " + args[0] + " :Nickname is already in use");
+		return srv.sendError(client, 433, args[0], ERR_NICKNAMEINUSE);
 	client.setNick(args[0]);
 }
 
@@ -136,9 +144,8 @@ void Nick::execute(Server& srv, Client& client, const Args& args)
 // hostname and servername are required by the protocol but ignored
 void User::execute(Server& srv, Client& client, const Args& args)
 {
-	(void)srv;
 	if (args.size() < 4)
-		return reply(client, "461 USER :Not enough parameters. Usage: USER <username> <hostname> <servername> :<realname> (e.g. USER bob 0 * :Bob Smith)");
+		return srv.sendError(client, 461, "USER", ERR_NEEDMOREPARAMS);
 	client.setUser(args[0]);
 	// args[1] (hostname) and args[2] (servername) are ignored by modern servers
 	client.setRealname(args[3]);
@@ -162,7 +169,7 @@ void Quit::execute(Server& srv, Client& client, const Args& args)
 void Join::execute(Server& srv, Client& client, const Args& args)
 {
 	if (args.empty())
-		return reply(client, "461 JOIN :Not enough parameters. Usage: JOIN <#channel>[,<#channel>...] [<key>[,<key>...]] (e.g. JOIN #general)");
+		return srv.sendError(client, 461, "JOIN", ERR_NEEDMOREPARAMS);
 
 	std::vector<std::string> names = splitComma(args[0]);
 	std::vector<std::string> keys;
@@ -175,7 +182,7 @@ void Join::execute(Server& srv, Client& client, const Args& args)
 		const std::string& name = names[i];
 		if (!validChannelName(name))
 		{
-			reply(client, "403 " + name + " :No such channel. Channel names start with '#' (e.g. JOIN #general)");
+			srv.sendError(client, 403, name, ERR_NOSUCHCHANNEL);
 			continue ;
 		}
 		std::string key = (i < keys.size()) ? keys[i] : "";
@@ -194,17 +201,17 @@ void Join::execute(Server& srv, Client& client, const Args& args)
 				continue ; // already in, nothing to do
 			if (ch->isInviteOnly() && !ch->isInvited(fd))
 			{
-				reply(client, "473 " + name + " :Cannot join channel (+i), you need an INVITE");
+				srv.sendError(client, 473, name, ERR_INVITEONLYCHAN);
 				continue ;
 			}
 			if (!ch->getKey().empty() && key != ch->getKey())
 			{
-				reply(client, "475 " + name + " :Cannot join channel (+k), wrong key. Usage: JOIN " + name + " <key>");
+				srv.sendError(client, 475, name, ERR_BADCHANNELKEY);
 				continue ;
 			}
 			if (ch->getLimit() > 0 && ch->memberCount() >= ch->getLimit())
 			{
-				reply(client, "471 " + name + " :Cannot join channel (+l), channel is full");
+				srv.sendError(client, 471, name, ERR_CHANNELISFULL);
 				continue ;
 			}
 			ch->addMember(fd);
@@ -222,7 +229,7 @@ void Join::execute(Server& srv, Client& client, const Args& args)
 void Part::execute(Server& srv, Client& client, const Args& args)
 {
 	if (args.empty())
-		return reply(client, "461 PART :Not enough parameters. Usage: PART <#channel>[,<#channel>...] [:<reason>]");
+		return srv.sendError(client, 461, "PART", ERR_NEEDMOREPARAMS);
 
 	std::string reason = (args.size() > 1) ? args[1] : "";
 	std::vector<std::string> names = splitComma(args[0]);
@@ -234,12 +241,12 @@ void Part::execute(Server& srv, Client& client, const Args& args)
 		Channel* ch = srv.find_channel(name);
 		if (!ch)
 		{
-			reply(client, "403 " + name + " :No such channel");
+			srv.sendError(client, 403, name, ERR_NOSUCHCHANNEL);
 			continue ;
 		}
 		if (!ch->isMember(fd))
 		{
-			reply(client, "442 " + name + " :You're not on that channel");
+			srv.sendError(client, 442, name, ERR_NOTONCHANNEL);
 			continue ;
 		}
 
@@ -258,9 +265,9 @@ void Part::execute(Server& srv, Client& client, const Args& args)
 void Privmsg::execute(Server& srv, Client& client, const Args& args)
 {
 	if (args.empty())
-		return reply(client, "411 :No recipient given. Usage: PRIVMSG <nick|#channel>[,...] :<message> (e.g. PRIVMSG bob :hello there)");
+		return srv.sendError(client, 411, "", ERR_NORECIPIENT);
 	if (args.size() < 2 || args[1].empty())
-		return reply(client, "412 :No text to send. Usage: PRIVMSG <nick|#channel>[,...] :<message> (the ':' is needed before the text)");
+		return srv.sendError(client, 412, "", ERR_NOTEXTTOSEND);
 
 	// what the receiver sees: who sent it, to whom, and the text
 	std::string prefix = client.getPrefix();
@@ -279,12 +286,12 @@ void Privmsg::execute(Server& srv, Client& client, const Args& args)
 			Channel* ch = srv.find_channel(target);
 			if (!ch)
 			{
-				reply(client, "403 " + target + " :No such channel");
+				srv.sendError(client, 403, target, ERR_NOSUCHCHANNEL);
 				continue ;
 			}
 			if (!ch->isMember(client.getFd()))
 			{
-				reply(client, "404 " + target + " :Cannot send to channel, JOIN it first");
+				srv.sendError(client, 404, target, ERR_CANNOTSENDTOCHAN);
 				continue ;
 			}
 			srv.channel_send(*ch, prefix + " PRIVMSG " + target + " :" + args[1], client.getFd());
@@ -294,7 +301,7 @@ void Privmsg::execute(Server& srv, Client& client, const Args& args)
 		Client* dest = srv.find_by_nick(target);
 		if (!dest || !dest->getSigned())
 		{
-			reply(client, "401 " + target + " :No such nick");
+			srv.sendError(client, 401, target, ERR_NOSUCHNICK);
 			continue ;
 		}
 		reply(*dest, prefix + " PRIVMSG " + target + " :" + args[1]);
