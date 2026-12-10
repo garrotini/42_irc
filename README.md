@@ -1,4 +1,4 @@
-*This project has been created as part of the 42 curriculum by &lt;login1&gt;, &lt;login2&gt;, &lt;login3&gt;.*
+*This project has been created as part of the 42 curriculum by cmanuel-, seilkiv, vaires-m.*
 
 # ft_irc
 
@@ -213,6 +213,14 @@ Every server reply starts with `:ft_irc <code> <nick>`.
 - [Sloan Kelly - Multiple Chat Clients: One Thread](https://youtu.be/dquxuXeZXgo)
 - [Jacob Sorber - How one thread listens to many sockets with select()](https://youtu.be/Y6pFtgRdUts)
 - [Jacob Sorber - getaddrinfo](https://youtu.be/yN6EGfv5Dew)
+
+### AI Usage
+
+- clarifying the demands of the project subject comparing it with old/modern real IRC servers
+- suggesting how to split the work between group members
+- private tutor explaining networking syscalls and specific aspects of RFC1459 protocol
+- review and debug code finding bugs and optimizations
+- draft and proofread this README file
 
 ## Changelog
 
