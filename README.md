@@ -1,228 +1,223 @@
+*This project has been created as part of the 42 curriculum by &lt;login1&gt;, &lt;login2&gt;, &lt;login3&gt;.*
 
 # ft_irc
 
-## basic usage
+## Description
 
-server side:
-`./ircserv <port> <passwd>`
+An IRC server written in C++98. Clients connect with a real IRC client (our reference client is **HexChat**) or with `nc`, register with a password, chat privately or in channels, and channel operators can moderate their channels.
 
-client side:
-`telnet localhost <port>` or `nc -C localhost <port>`
+- One process, no `fork`, one `select()` for every read, write and new connection.
+- All sockets are non-blocking (`fcntl(fd, F_SETFL, O_NONBLOCK)` only).
+- Partial data is handled: a command that arrives in pieces is rebuilt before it runs.
+- No server-to-server communication, no client (not allowed by the subject).
 
-for fast tests use:
-`make t`, `make c` (to compile the program and immediatly run it on 5555-5557 ports)
+## Instructions
 
-## notes:
+### Build and run
 
-- very basic program (parsing is still a joke!)
-- `make t` rule re-compiles and runs the program as `./ircserver 5555 pass`
-- `make c` rule creates a standard client as `telnet localhost 5555`
-- updated: multiple clients can connect to server, send messages to it and be broadcast to everyone in the chat
-- server_init() is separated from main function (on server.cpp)
-- updated: every client can leave the server gracefully with `:q!` and server continues to serve to everyone else
+```
+make                       # builds ./ircserv (c++ -Wall -Wextra -Werror -std=c++98)
+./ircserv <port> <password>
+```
 
-## next (older notes, mostly done. The up to date list is "Next steps" in the 2026-12-01 changelog below):
+- `port`: 1024 to 65535
+- `password`: any non-empty string, clients send it with `PASS`
 
-- start to organize classes: Server, Client (and Channel later on)
-- separate the clients section from main function
-- parser (that returns a int=port and string=passwd, that will be used in server_init() )
-    - read Server.cpp (there's cues/tips there!)
-    - Client hpp and cpp has been created but still not in use
-- first argument parser/check: `./ircserver 5555 <passwd>`
+### Connect
 
-## changelog
+**With nc** (`-C` sends `\r\n` like a real client):
 
-### 2026-12-09 - operator commands (branch `cmds`)
+```
+nc -C localhost 6667
+PASS <password>
+NICK alice
+USER alice 0 * :Alice Liddell
+```
 
-Only a channel **operator** (`@`) can use these, otherwise the server answers `482`. The client that creates a channel is its first operator. All the code is in `Commands.cpp`.
+**With HexChat:** add a network with server `localhost/<port>`, set the server password to `<password>`, and connect.
 
-| command | what it does |
+### Makefile shortcuts (for testing)
+
+| rule | does |
 |---|---|
-| `KICK #chan nick [:reason]` | removes `nick` from the channel. Everyone inside sees it |
-| `INVITE nick #chan` | lets `nick` join an invite-only (`+i`) channel |
-| `TOPIC #chan` | shows the topic |
-| `TOPIC #chan :text` | changes the topic (anyone can, unless the channel is `+t`) |
-| `MODE #chan` | shows the channel's modes |
-| `MODE #chan +i` / `-i` | invite only on / off |
-| `MODE #chan +t` / `-t` | only operators can change the topic on / off |
-| `MODE #chan +k key` / `-k` | set / remove the channel password (`JOIN #chan key`) |
-| `MODE #chan +o nick` / `-o nick` | give / take operator |
-| `MODE #chan +l 10` / `-l` | set / remove the member limit |
+| `make t` | rebuild and run `./ircserv 5555 pass` |
+| `make p` | same, in "promiscuous mode": the server prints every command it receives |
+| `make v` | same, under `valgrind` |
+| `make c` | open a raw client: `nc -C localhost 5555` |
+| `make a` / `b` / `d` | client already registered as `ana` / `bob` / `dri` |
+| `make aa` / `bb` / `dd` | same, then `JOIN #test` and say `hi` |
 
-**Try it**
+## Features
+
+### Commands
+
+| command | who | what it does |
+|---|---|---|
+| `PASS <password>` | before registering | gives the server password |
+| `NICK <nick>` | anyone | sets or changes the nick (`433` if taken) |
+| `USER <user> 0 * :<realname>` | before registering | sets the username and real name |
+| `QUIT [:reason]` | anyone | disconnects |
+| `PING <token>` | anyone | the server answers `PONG` with the same token |
+| `JOIN #chan[,#chan2] [key[,key2]]` | registered | enters a channel, creating it if needed (the creator becomes operator) |
+| `PART #chan[,#chan2] [:reason]` | registered | leaves; the last one out deletes the channel |
+| `PRIVMSG <nick\|#chan>[,...] :text` | registered | private message, or message to every other member of a channel |
+| `KICK #chan nick[,nick2] [:reason]` | channel operator | removes someone from the channel |
+| `INVITE nick #chan` | member (operator if `+i`) | lets `nick` join an invite-only channel |
+| `TOPIC #chan [:text]` | member (operator if `+t`) | shows the topic, or changes it |
+| `MODE #chan [+/-modes] [params]` | operator to change | shows or changes the channel modes |
+
+A client is **registered** once it has sent `PASS` (correct), `NICK` and `USER`, in any order. The server then answers `001`. Before that, only `PASS NICK USER QUIT PING` are accepted (`451` otherwise).
+
+### Channel modes
+
+| mode | meaning |
+|---|---|
+| `+i` / `-i` | invite only on / off |
+| `+t` / `-t` | only operators can change the topic on / off |
+| `+k key` / `-k` | set / remove the channel password (`JOIN #chan key`) |
+| `+o nick` / `-o nick` | give / take operator |
+| `+l n` / `-l` | set / remove the member limit |
+
+Several at once work: `MODE #c +ik-l secret`.
+
+### Example session
 
 ```
 alice: JOIN #general           alice creates the channel, she is operator
+bob:   JOIN #general
+bob:   PRIVMSG #general :hi    alice receives ":bob!bob@127.0.0.1 PRIVMSG #general :hi"
 alice: MODE #general +i        invite only
-bob:   JOIN #general           -> 473 Cannot join channel (+i)
-alice: INVITE bob #general
-bob:   JOIN #general           works now
+carol: JOIN #general           -> 473 Cannot join channel (+i)
+alice: INVITE carol #general
+carol: JOIN #general           works now
 alice: KICK #general bob :bye  bob is out
 ```
 
-### 2026-12-09 - non-blocking I/O, output buffer, real client prefix (session)
+## How it works
 
-**What changed**
+### Files
 
-- **Real client prefix**: `new_conn()` captures peer IP (`accept()` + `inet_ntop`) and stores it in `Client` (`_host`). `getPrefix()` now returns `:nick!user@host` (fallback `localhost`).
-- **Non-blocking sockets**: listening and accepted client fds set with `fcntl(fd, F_SETFL, O_NONBLOCK)` only; `new_conn()` rejects `fd >= FD_SETSIZE`.
-- **Single `select()` read+write**: `loop()` watches readable fds and writable fds (only clients with pending output) in one `select()` call.
-- **Per-client output buffer**: `Client` adds `_outBuf` (`enqueue/hasOut/outBuf/eraseOut`). `Server::queue()` buffers lines; `Server::flush()` is the only `send()` path, runs when writable, handles partial sends, and does not branch on `errno`.
-- **Safety fixes**: read loop advances iterator before `recv_cmd()` (disconnect can erase client); `recv_cmd()` disconnects on `recv == 0`, returns on `recv < 0`; numeric replies are prefixed/queued through the same path.
-**Files touched:** `Client.hpp/.cpp`, `Server.hpp/.cpp`, `Commands.cpp`
-
-### 2026-12-07 - channels (branch `cmds`)
-
-> Made with the help of an AI assistant (Claude Code). The full explanation is in [`channels.md`](channels.md).
-
-**How it works**
-
-- A channel is a named group, like `#general`. Anything sent to it goes to everyone inside.
-- There is no "create channel" command: the **first `JOIN`** with a new name creates it, and that client becomes the channel's **operator** (`@`).
-- When the **last member leaves** (`PART`, `QUIT` or the connection drops), the channel is deleted.
-- The code is in `Channel.hpp` / `Channel.cpp`: a `Channel` only stores data (name, members, operators, topic, modes). The server keeps every channel in `std::map<std::string, Channel> _channels` (name -> channel), and the commands in `Commands.cpp` use it.
-
-**Commands**
-
-| command | what it does |
+| file | contains |
 |---|---|
-| `JOIN #chan` | enter the channel (creates it if needed). Everyone inside sees you join, and you get the list of members |
-| `PRIVMSG #chan :text` | send a message to everyone in the channel except you. You must have joined it |
-| `PART #chan [:reason]` | leave the channel. Everyone inside sees it |
+| `main.cpp` | checks the arguments, creates the `Server` |
+| `Server.hpp/.cpp` | sockets, the `select()` loop, reading lines, sending, the client and channel maps |
+| `Client.hpp/.cpp` | one connected client: nick, user, host, registration state, input and output buffers |
+| `Channel.hpp/.cpp` | one channel: members, operators, invites, topic, modes (data only) |
+| `Commands.hpp/.cpp` | one class per IRC command, `parseLine()`, the command registry |
+| `Signals.hpp/.cpp` | Ctrl+C / SIGQUIT / SIGTERM stop the server cleanly, SIGPIPE is ignored |
 
-**Try it** (two registered clients, see "How to test" below)
+More detail on channels: [`channels.md`](channels.md).
 
-```
-alice: JOIN #general
-bob:   JOIN #general
-bob:   PRIVMSG #general :hi everyone   -> alice receives ":bob!bob@localhost PRIVMSG #general :hi everyone"
-alice: PART #general
-```
-
-**Operator commands** (`KICK`, `INVITE`, `TOPIC`, `MODE`): added on 2026-12-09, see above.
-
-### 2026-12-01 - command system, registration, PRIVMSG to a nick (branch `cmds`)
-
-#### 1. What works now
-
-- A client connects, sends `PASS <password>`, `NICK <nick>`, `USER <user> 0 * :<realname>` and is registered (the server answers `001`).
-- Before registering a client can only use `PASS NICK USER QUIT`. Anything else is refused.
-- `NICK` rejects a nick that is already in use (`433`), and can be used again later to rename. Re-sending your own nick is allowed. The comparison is still case-sensitive (`Bob` and `bob` count as different nicks).
-- `QUIT` disconnects the client.
-- `PRIVMSG <nick>[,<nick>...] :<text>` sends a private message to one or more users.
-- Commands that are not written yet (`JOIN PART KICK INVITE TOPIC MODE`) exist as stubs that answer "not implemented yet".
-- Partial data is handled: a line that arrives in pieces (`com^Dman^Dd` test of the subject) is rebuilt before it is executed, and several lines in one packet are all executed.
-
-NOT done yet: KICK/INVITE/TOPIC/MODE, non-blocking sockets, signals. (Channels were added on 2026-12-07, see above.)
-
-#### 2. How the server works now (read this first)
+### A message coming in
 
 ```
 client types "PRIVMSG bob :hi"
         |
-select() in Server::loop()     "which fds have something to read?"
+select() in Server::loop()     "which fds are ready to read / to write?"
         |
-        +-- listening socket ready --> Server::new_conn()   accept(), create the Client object
+        +-- listening socket ready --> new_conn()   accept(), create the Client
         |
-        +-- a client fd ready -------> Server::recv_cmd()   recv() the bytes, append them to the client's
-                                            |               buffer, cut the buffer in complete lines (at '\n')
+        +-- a client fd readable ----> recv_cmd()   recv() the bytes, add them to the client's
+                                            |       input buffer, cut it into complete lines
                                             v
-                                       Server::exec_line()  for ONE line:
-                                            |                 1. parseLine()  -> cmd="PRIVMSG" args=["bob","hi"]
-                                            |                 2. cmd not in _commands          -> 421
-                                            |                 3. client.hasCmd(cmd) is false   -> 451 / 462
-                                            |                 4. _commands["PRIVMSG"]->execute(server, client, args)
-                                            |                 5. PASS+NICK+USER all done?      -> setRegistered() + 001
+                                       exec_line()  for ONE line:
+                                            |         1. parseLine()  -> cmd="PRIVMSG" args=["bob","hi"]
+                                            |         2. cmd not in _commands          -> 421
+                                            |         3. client.hasCmd(cmd) is false   -> 451 / 462
+                                            |         4. _commands["PRIVMSG"]->execute(server, client, args)
+                                            |         5. PASS+NICK+USER all done?      -> setRegistered() + 001
                                             v
-                                       Privmsg::execute()   find the receiver with find_by_nick(), send the message
+                                       Privmsg::execute()   find bob, queue() the message for him
 ```
 
-The three layers are separate on purpose:
-- `recv_cmd` only knows about bytes and lines (sockets, partial data).
-- `parseLine` only knows how to cut ONE line in a command and its arguments. It knows nothing about sockets.
-- `exec_line` decides if the command is allowed and runs it.
+### A message going out (queue -> select -> flush)
 
-**The two maps in `Server`** (a `std::map` is a dictionary: key -> value):
+No command calls `send()` directly. Every reply goes through three steps:
 
-| member | key -> value | used for |
-|---|---|---|
-| `_clientMap` (`std::map<int, Client>`) | fd -> the Client object | `select()` gives us an fd, this gives us the client. The nick is only a field inside `Client`, so finding a client by nick needs `find_by_nick()` (it loops over the map). |
-| `_commands` (`CmdMap` = `std::map<std::string, Command*>`) | "JOIN" -> the `Join` object | turns the text typed by the client into the object that runs it, instead of a long `if/else` chain. |
+| step | function | what it does | variables it touches |
+|---|---|---|---|
+| 1. store it | `Server::queue(fd, msg)` / `Client::enqueue(msg)` | adds the line (+ `\r\n`) to the client's output buffer. Nothing goes on the network yet. `queue()` is `enqueue()` for when you only have the fd | reads `_clientMap`, **writes `Client::_outBuf`** |
+| 2. wait | `select()` in `loop()` | the loop puts in `_writeSet` only the clients with `hasOut()`. `select()` sleeps until a socket is readable or writable (or 1s passes) and leaves only the ready fds in the sets | reads `_maxFd`, `timeout`; **reads and changes `_master_dup` and `_writeSet`** |
+| 3. send it | `Server::flush(fd)` | the only `send()` in the program. Sends what fits, `eraseOut(n)` removes what went out, the rest waits for the next round | reads and **empties `Client::_outBuf`** |
 
-`loop()` walks `_clientMap` directly to see which clients have data (there used to be a separate `std::vector<int> _clients` with the same fds; it was removed so the fds live in only one place). `Client::_fd` is still needed: it is the other direction (Client -> fd), used to `send()` replies. `Client::_cmds` is the list of commands that client is allowed to use right now.
+```
+alice: PING :hi
+round 1: select -> alice readable -> recv_cmd -> Ping::execute -> queue(alice, "PONG ...")
+round 2: alice.hasOut() -> alice in _writeSet -> select -> alice writable -> flush -> send()
+```
 
-#### 3. Changes per file
+Why:
+- the subject requires `select()` to report a socket writable **before** each `send()`
+- a slow or stopped (`^Z`) client can't block the server: its messages pile up in its `_outBuf` and go out when it wakes up
+- messages leave in order, and a partial `send()` loses nothing
 
-| file | change |
+### The main variables in `Server`
+
+| member | what it is |
 |---|---|
-| `Commands.hpp` / `Commands.cpp` (NEW) | `Command` base class with a pure virtual `execute(Server&, Client&, const Args&)` and one child class per command (`Pass Nick User Quit Join Part Privmsg Kick Invite Topic Mode`). All of them live in these two files. Also `parseLine()` and the registry `buildCommands()` / `freeCommands()`. |
-| `Client.hpp` / `Client.cpp` | new fields: `_realname`, `_cmds` (allowed commands), `_passOk`, `_quit`, `_buf` (partial line). new methods: `addCmd removeCmd hasCmd setRegistered getBuf getPassOk setPassOk getQuit setQuit getRealname setRealname getCmds`. `setRegistered()` sets `_signed`, removes `PASS`/`USER` (can't be sent twice) and adds `JOIN PART PRIVMSG KICK INVITE TOPIC MODE`. |
-| `Server.hpp` / `Server.cpp` | new members `_clientMap` and `_commands` (the old `_clients` vector was removed, `loop()` iterates the map). new functions `exec_line()`, `disconnect()`, `find_by_nick()`. `recv_cmd()` rewritten (buffer + lines + dispatch, returns true if the client was removed). `new_conn()` now only accepts and creates the Client. `approve_client()` was DELETED. |
-| `Makefile` | `Commands.cpp` added to `SRC`. |
+| `_clientMap` (`std::map<int, Client>`) | fd -> client. `select()` gives an fd, this gives the client. Finding by nick loops over it (`find_by_nick()`) |
+| `_channels` (`std::map<std::string, Channel>`) | channel name -> channel |
+| `_commands` (`std::map<std::string, Command*>`) | `"JOIN"` -> the `Join` object, instead of a long `if/else` chain |
+| `_master` (`fd_set`) | every connected fd (one bit per fd). Changed only by `new_conn()` (`FD_SET`) and `disconnect()` (`FD_CLR`) |
+| `_master_dup` (`fd_set`) | copy of `_master` given to `select()` each round, because `select()` overwrites the sets it gets |
+| `_writeSet` (`fd_set`) | rebuilt every round (`FD_ZERO` + `FD_SET`) with the clients that have output waiting |
 
-#### 4. Behaviour that was removed or changed
+`select()` knows nothing about IRC: it watches every connected fd (registered or not) and returns only the ready ones.
 
-- **The broadcast chat is kept**, but only for *registered* clients: if the first word of a line is not a known command, `exec_line` calls `Server::broadcast()` and the whole line goes to every other registered client. Unregistered clients get `421 <word> :Unknown command` instead (they have not given the password, so they must not receive or send chat). Careful: a line that STARTS with a real command name (`JOIN the party`, `MODE ...`) is run as that command, not as chat.
-- **`:q!` is gone**, use `QUIT`. A registered client typing `:q!` now just broadcasts the text `:q!`.
-- **Registration no longer blocks the server.** The old `approve_client()` looped on `recv()` while one client typed, so nobody else was served. Now registration happens inside the normal `select()` loop like any other command.
-- **`PASS` is really checked** (it used to accept anything), and `NICK`/`USER` store what the client sent (they used to store the hardcoded `"nice_nick"` / `"nice_user"`).
-- Order does not matter: `PASS`, `NICK`, `USER` can arrive in any order, registration completes when all three are there.
+### Replies
 
-#### 5. Replies the server sends
+Every server reply starts with `:ft_irc <code> <nick>`.
 
-| code | when | text |
-|---|---|---|
-| `001` | registration finished | `001 <nick> :Welcome to IRC!` |
-| `401` | PRIVMSG to a nick that does not exist | `401 <nick> :No such nick` |
-| `403` | channel that doesn't exist (see 2026-12-07) | `403 <chan> :No such channel` |
-| `411` / `412` | PRIVMSG without target / without text | usage hint included |
-| `421` | unknown command, from an unregistered client (registered clients broadcast it as chat) | `421 <cmd> :Unknown command` |
-| `431` | NICK without a nick | `431 :No nickname given` |
-| `433` | NICK with a nick another client already has | `433 <nick> :Nickname is already in use` |
-| `451` | command used before registering | `451 :You have not registered` |
-| `461` | not enough parameters (PASS, USER) | usage hint included |
-| `462` | PASS/USER after registering | `462 :You may not reregister` |
-| `464` | wrong password | explains to use `PASS <password>` |
+| code | when |
+|---|---|
+| `001` | registration finished |
+| `324` | `MODE #chan`: current modes |
+| `331` / `332` | `TOPIC`: no topic / the topic (332 also on JOIN) |
+| `341` | `INVITE` sent |
+| `353` / `366` | member list after `JOIN` |
+| `368` | end of ban list (HexChat asks for it, we have no bans) |
+| `401` | no such nick |
+| `403` | no such channel / invalid channel name |
+| `404` | `PRIVMSG` to a channel you are not in |
+| `409` | `PING` without a token |
+| `411` / `412` | `PRIVMSG` without target / without text |
+| `421` | unknown command |
+| `431` / `433` | `NICK` without a nick / nick already in use |
+| `441` / `442` / `443` | target not in the channel / you are not in it / target already in it |
+| `451` | command used before registering |
+| `461` | not enough parameters |
+| `462` | `PASS` / `USER` after registering |
+| `464` | wrong password |
+| `471` / `473` / `475` | channel full (`+l`) / invite only (`+i`) / wrong key (`+k`) |
+| `472` | unknown mode |
+| `482` | you are not channel operator |
 
-Note: these replies are still simplified. A real IRC server writes `:servername 001 nick :...` (with the server prefix). See Next steps.
+## Known issues / TODO
 
-#### 7. How to test 
+- `NICK` change after registration is not announced (HexChat keeps showing the old nick); nicks are not validated (`!`, `@`...) and are case-sensitive
+- replies queued in the same batch as a `QUIT` are lost (`disconnect()` closes before flushing); the `QUIT` reason is ignored
+- command names are case-sensitive (`join` -> `421`); channel names too
+- `WHO` and `NOTICE` are not implemented (HexChat sends `WHO` on join and gets `421`)
+- the input buffer has no size limit (IRC lines are max 512 bytes)
+- `MODE #chan` shows the `+k` key to non-members
+- `Server.hpp` includes `<asm-generic/socket.h>` (Linux only, not needed)
 
-```
-./ircserv 6667 pw                  # terminal 0: the server (use the same password in PASS)
+## Resources
 
-nc -C localhost 6667               # terminal 1 (-C sends \r\n like a real client)
-PASS pw
-NICK alice
-USER alice 0 * :Alice Liddell
+- [RFC 1459](rfc1459.txt) (also summarised in [`RFC_1459.md`](RFC_1459.md)), the IRC protocol
+- man pages for `socket`, `bind`, `listen`, `accept`, `send`, `recv`, `select`. Careful with sections: `man 2 socket` != `man 7 socket`
+- [man 2 bind](https://man7.org/linux/man-pages/man2/bind.2.html): full demo of `socket()`, `bind()`, `listen()`, `accept()`, `close()`
+- [man 7 socket](https://man7.org/linux/man-pages/man7/socket.7.html): summary of the networking syscalls
+- [Tony btw - Basics of a webserver](https://youtu.be/RwSv24LpRJ0)
+- [Sloan Kelly - Creating a TCP Server in C++ Linux](https://youtu.be/cNdlrbZSkyQ)
+- [Sloan Kelly - Multiple Chat Clients: One Thread](https://youtu.be/dquxuXeZXgo)
+- [Jacob Sorber - How one thread listens to many sockets with select()](https://youtu.be/Y6pFtgRdUts)
+- [Jacob Sorber - getaddrinfo](https://youtu.be/yN6EGfv5Dew)
 
-nc -C localhost 6667               # terminal 2
-PASS pw
-NICK bob
-USER bob 0 * :Bob
+## Changelog
 
-PRIVMSG bob :hello bob             # typed in terminal 1 -> terminal 2 shows:
-                                   #   :alice!alice@localhost PRIVMSG bob :hello bob
-```
-
-## sources:
-
-- check the RFC_1459.md file in the root dir
-
-- man pages for socket, bind, listen, accept, write, send, recv
-	- take in consideration the libraries! `man 2 socket` != `man 7 socket`
-- [man 2 bind](https://man7.org/linux/man-pages/man2/bind.2.html)
-	- here there's a complete code demo on how to socket(), bind(), listen(), accept(), close()
-- [man 7 socket](https://man7.org/linux/man-pages/man7/socket.7.html)
-	- it has a good resume on all syscalls related to networking
-- [yt - Tony btw - Basics of a webserver](https://youtu.be/RwSv24LpRJ0)
-	- basics of a webserver, but nice explanation and search through man pages
-- [yt - Sloan Kelly - Creating a TCP Server in C++ Linux](https://youtu.be/cNdlrbZSkyQ)
-	- creates a basic 1 client to server chat
-- [yt - Sloan Kelly - Multiple Chat Clients: One Thread](https://youtu.be/dquxuXeZXgo)
-	- probably next step on our program!
-- [yt - Jacob Sorber - how one thread listens to many sockers with select()](https://youtu.be/Y6pFtgRdUts)
-    - explanation on select(2)
-
-- [yt - Jacob Sorber - getaddrinfo](https://youtu.be/yN6EGfv5Dew)
-    - we might need it for later!
+- **2026-12-10**: `PING` command; README cleaned up.
+- **2026-12-09**: channel operator commands `KICK`, `INVITE`, `TOPIC`, `MODE` (`i t k o l`).
+- **2026-12-09**: non-blocking sockets, one `select()` for read and write, per-client output buffer (`flush()` is the only `send()`), real client prefix `nick!user@ip`, signals.
+- **2026-12-07**: channels: `JOIN`, `PART`, `PRIVMSG #chan`, channel deleted when empty.
+- **2026-12-01**: command system (one class per command), registration with `PASS`/`NICK`/`USER`, `QUIT`, `PRIVMSG` to nicks, partial data handled. `:q!` and the old blocking `approve_client()` were removed.

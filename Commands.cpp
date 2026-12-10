@@ -179,6 +179,16 @@ void Quit::execute(Server& srv, Client& client, const Args& args)
 	client.setQuit(true);
 }
 
+// PING <token>: the client checks the connection is alive (HexChat sends it
+// on its own for the lag meter). answer PONG with the same token.
+// allowed before registration too (see the Client ctor)
+void Ping::execute(Server& srv, Client& client, const Args& args)
+{
+	if (args.empty())
+		return srv.sendError(client, 409, "", "No origin specified");
+	srv.queue(client.getFd(), ":ft_irc PONG ft_irc :" + args[0]);
+}
+
 // registered cmds
 
 // JOIN <#chan>[,<#chan>...] [<key>[,<key>...]]
@@ -608,6 +618,7 @@ CmdMap buildCommands()
 	cmds["NICK"] = new Nick();
 	cmds["USER"] = new User();
 	cmds["QUIT"] = new Quit();
+	cmds["PING"] = new Ping();
 	cmds["JOIN"] = new Join();
 	cmds["PART"] = new Part();
 	cmds["PRIVMSG"] = new Privmsg();

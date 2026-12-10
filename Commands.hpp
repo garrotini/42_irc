@@ -52,6 +52,12 @@ class Quit : public Command
 		void execute(Server& srv, Client& client, const Args& args);
 };
 
+class Ping : public Command
+{
+	public:
+		void execute(Server& srv, Client& client, const Args& args);
+};
+
 // registered clients
 class Join : public Command
 {
