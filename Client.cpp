@@ -8,6 +8,7 @@ Client::Client() : _nick(""), _user(""), _fd(-1), _signed(false), _passOk(false)
 	_cmds.push_back("NICK");
 	_cmds.push_back("USER");
 	_cmds.push_back("QUIT");
+	_cmds.push_back("PING");
 }
 
 Client::Client(int cfd) : _nick(""), _user(""), _fd(cfd), _signed(false), _passOk(false), _quit(false), _host(""), _outBuf("")
@@ -16,6 +17,7 @@ Client::Client(int cfd) : _nick(""), _user(""), _fd(cfd), _signed(false), _passO
 	_cmds.push_back("NICK");
 	_cmds.push_back("USER");
 	_cmds.push_back("QUIT");
+	_cmds.push_back("PING");
 }
 
 Client::Client(const Client& other) { *this = other; }
