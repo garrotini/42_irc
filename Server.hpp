@@ -60,11 +60,14 @@ class Server
 		fd_set 				_master;
 		fd_set 				_master_dup;
 		fd_set				_writeSet;
+		
+		// copy ctor and operator= kept in private,
+		// because they cannot be duplicated!
+		Server(const Server &other);
+		Server& operator=(const Server &other);
 
 	public:
 		Server();
-		Server(const Server &other);
-		Server& operator=(const Server &other);
 		~Server();
 
 		bool init(int port, std::string passwd);

@@ -6,20 +6,7 @@
 
 Server::Server(): _pass(""), _port(0), _sockfd(-1), _commands(buildCommands()), _maxFd(-1), _running(false) {}
 
-Server::Server(const Server &other) : _commands(buildCommands()) { *this = other; }
-
 Server::~Server() { freeCommands(_commands); }
-
-Server& Server::operator=(const Server &other)
-{
-	if (this != &other)
-	{
-		_sockfd = other._sockfd;
-		_port = other._port;
-		_pass = other._pass;
-	}
-	return *this;
-}
 
 // getters
 
