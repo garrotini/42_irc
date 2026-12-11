@@ -23,6 +23,7 @@
 #include "Channel.hpp"
 
 #define BUFF_SIZE 4096
+#define MAX_LINE  512
 
 #ifndef PROMISCUOUS_MODE
 #define PROMISCUOUS_MODE 0

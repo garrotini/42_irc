@@ -78,4 +78,13 @@ f:
 	  done; \
 	  sleep 1; } | nc -C 127.0.0.1 5555
 
-.PHONY: all fclean clean re t v c p a aa b bb e f
+ff:
+	{ printf 'PASS pass\nNICK ff\nUSER ff 0 * :ff\n'; \
+	  sleep 0.3; printf 'JOIN #test\n'; \
+	  sleep 0.3; \
+	  printf 'PRIVMSG #test :'; \
+	  printf '%600s' '' | tr ' ' 'A'; \
+	  printf '\n'; \
+	  sleep 1; } | nc -C 127.0.0.1 5555
+
+.PHONY: all fclean clean re t v c p a aa b bb e f ff

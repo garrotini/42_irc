@@ -279,6 +279,12 @@ void Server::recv_cmd(int sock)
 		std::string line = client.getBuf().substr(0, pos);
 		client.getBuf().erase(0, pos + 1);
 
+		if (line.size() > MAX_LINE)
+		{
+			disconnect(sock);
+			return ;
+		}
+
 		exec_line(client, line);
 
 		if (client.getQuit())
@@ -287,6 +293,8 @@ void Server::recv_cmd(int sock)
 			return ;
 		}
 	}
+	if (client.getBuf().size() > MAX_LINE)
+		disconnect(sock);
 }
 
 static void printCmd(Client& client, const std::string& cmd, const Args& args)
