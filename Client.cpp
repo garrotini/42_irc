@@ -123,9 +123,8 @@ bool Client::hasCmd(const std::string& cmd) const
 
 void Client::enqueue(const std::string &msg) 
 { 	
-	_outBuf += msg;
-	if (msg.size() < 2 || msg.substr(msg.size() - 2) != "\r\n")
-		_outBuf += "\r\n";
+	_outBuf.append(msg);
+	_outBuf.append("\r\n");
 }
 
 void Client::eraseOut(size_t n) { _outBuf.erase(0,n); }

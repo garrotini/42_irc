@@ -23,6 +23,7 @@
 #include "Channel.hpp"
 
 #define BUFF_SIZE 4096
+#define MAX_LINE  512
 
 #ifndef PROMISCUOUS_MODE
 #define PROMISCUOUS_MODE 0
@@ -59,14 +60,17 @@ class Server
 		fd_set 				_master;
 		fd_set 				_master_dup;
 		fd_set				_writeSet;
+		
+		// copy ctor and operator= kept in private,
+		// because they cannot be duplicated!
+		Server(const Server &other);
+		Server& operator=(const Server &other);
 
 	public:
 		Server();
-		Server(const Server &other);
-		Server& operator=(const Server &other);
 		~Server();
 
-		void init(int port, std::string passwd);
+		bool init(int port, std::string passwd);
 		void loop();
 
 		// how data travels:  loop -> new_conn / recv_cmd -> exec_line -> Command::execute

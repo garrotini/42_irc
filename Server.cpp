@@ -1,27 +1,12 @@
 #include "Server.hpp"
 #include "Client.hpp"
 #include "Signals.hpp"
-#include <fcntl.h>
-#include <sys/select.h>
 
 // cannonical form
 
 Server::Server(): _pass(""), _port(0), _sockfd(-1), _commands(buildCommands()), _maxFd(-1), _running(false) {}
 
-Server::Server(const Server &other) : _commands(buildCommands()) { *this = other; }
-
 Server::~Server() { freeCommands(_commands); }
-
-Server& Server::operator=(const Server &other)
-{
-	if (this != &other)
-	{
-		_sockfd = other._sockfd;
-		_port = other._port;
-		_pass = other._pass;
-	}
-	return *this;
-}
 
 // getters
 
@@ -85,7 +70,7 @@ void Server::channel_send(const Channel& ch, const std::string& msg, int except_
 	}
 }
 
-void Server::init(int port, std::string passwd)
+bool Server::init(int port, std::string passwd)
 {
 	setupSignals();
 
@@ -98,12 +83,13 @@ void Server::init(int port, std::string passwd)
 	if (_sockfd < 0)
 	{
 		std::cerr << "! socket error !" << std::endl;
-		exit (1);
+		return false;
 	}
 	if (fcntl(_sockfd, F_SETFL, O_NONBLOCK) < 0)
 	{
 		std::cerr << "! fcntl error !" << std::endl;
-		exit (1);
+		close(_sockfd);
+		return false;
 	}
 
 	// allow immediate port reuse after restart!
@@ -120,7 +106,7 @@ void Server::init(int port, std::string passwd)
 	{
 		std::cerr << "! bind error !" << std::endl;
 		close(_sockfd);
-		exit (1);
+		return false;
 	}
 
 	int backlog = 10;
@@ -129,8 +115,9 @@ void Server::init(int port, std::string passwd)
 	{
 		std::cerr << "! listen error !" << std::endl;
 		close(_sockfd);
-		exit (1);
+		return false;
 	}
+	return true;
 }
 
 void Server::loop()
@@ -264,13 +251,11 @@ void Server::recv_cmd(int sock)
 	char buf[BUFF_SIZE];
 	ssize_t bytesIn = recv(sock, buf, sizeof(buf), 0);
 
-	if (!bytesIn)
+	if (bytesIn <= 0)
 	{
 		disconnect(sock);
 		return ;
 	}
-	if (bytesIn < 0)
-		return ;
 
 	// a line can arrive in pieces (or several lines at once), so keep a buffer
 	client.getBuf().append(buf, bytesIn);
@@ -281,6 +266,12 @@ void Server::recv_cmd(int sock)
 		std::string line = client.getBuf().substr(0, pos);
 		client.getBuf().erase(0, pos + 1);
 
+		if (line.size() > MAX_LINE)
+		{
+			disconnect(sock);
+			return ;
+		}
+
 		exec_line(client, line);
 
 		if (client.getQuit())
@@ -289,6 +280,8 @@ void Server::recv_cmd(int sock)
 			return ;
 		}
 	}
+	if (client.getBuf().size() > MAX_LINE)
+		disconnect(sock);
 }
 
 static void printCmd(Client& client, const std::string& cmd, const Args& args)

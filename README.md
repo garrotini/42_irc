@@ -1,4 +1,4 @@
-*This project has been created as part of the 42 curriculum by &lt;login1&gt;, &lt;login2&gt;, &lt;login3&gt;.*
+*This project has been created as part of the 42 curriculum by cmanuel-, seilkiv, vaires-m.*
 
 # ft_irc
 
@@ -9,6 +9,7 @@ An IRC server written in C++98. Clients connect with a real IRC client (our refe
 - One process, no `fork`, one `select()` for every read, write and new connection.
 - All sockets are non-blocking (`fcntl(fd, F_SETFL, O_NONBLOCK)` only).
 - Partial data is handled: a command that arrives in pieces is rebuilt before it runs.
+- Input lines are capped at the IRC 512-byte limit (`MAX_LINE`); an overlong line disconnects the client.
 - No server-to-server communication, no client (not allowed by the subject).
 
 ## Instructions
@@ -192,15 +193,12 @@ Every server reply starts with `:ft_irc <code> <nick>`.
 | `472` | unknown mode |
 | `482` | you are not channel operator |
 
-## Known issues / TODO
+## Known issues
 
-- `NICK` change after registration is not announced (HexChat keeps showing the old nick); nicks are not validated (`!`, `@`...) and are case-sensitive
-- replies queued in the same batch as a `QUIT` are lost (`disconnect()` closes before flushing); the `QUIT` reason is ignored
-- command names are case-sensitive (`join` -> `421`); channel names too
-- `WHO` and `NOTICE` are not implemented (HexChat sends `WHO` on join and gets `421`)
-- the input buffer has no size limit (IRC lines are max 512 bytes)
-- `MODE #chan` shows the `+k` key to non-members
-- `Server.hpp` includes `<asm-generic/socket.h>` (Linux only, not needed)
+- Channel names are case-sensitive: `#Test` and `#test` are two different channels.
+- Nicknames are not validated (`NICK !error` is accepted), and nick lookup is case-sensitive (`Bob` and `bob` can coexist).
+- `TOPIC` text has no maximum size; a long topic can produce an outgoing line longer than the 512-byte IRC limit.
+- `MODE #chan` lets non-members query the channel modes and shows them the `+k` key.
 
 ## Resources
 
@@ -214,8 +212,17 @@ Every server reply starts with `:ft_irc <code> <nick>`.
 - [Jacob Sorber - How one thread listens to many sockets with select()](https://youtu.be/Y6pFtgRdUts)
 - [Jacob Sorber - getaddrinfo](https://youtu.be/yN6EGfv5Dew)
 
+### AI Usage
+
+- clarifying the demands of the project subject comparing it with old/modern real IRC servers
+- suggesting how to split the work between group members
+- private tutor explaining networking syscalls and specific aspects of RFC1459 protocol
+- review and debug code finding bugs and optimizations
+- draft and proofread this README file
+
 ## Changelog
 
+- **2026-12-11**: input line cap (`MAX_LINE`) and `make ff` test; `Server` non-copyable; README known issues refreshed.
 - **2026-12-10**: `PING` command; README cleaned up.
 - **2026-12-09**: channel operator commands `KICK`, `INVITE`, `TOPIC`, `MODE` (`i t k o l`).
 - **2026-12-09**: non-blocking sockets, one `select()` for read and write, per-client output buffer (`flush()` is the only `send()`), real client prefix `nick!user@ip`, signals.
