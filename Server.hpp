@@ -66,7 +66,7 @@ class Server
 		Server& operator=(const Server &other);
 		~Server();
 
-		void init(int port, std::string passwd);
+		bool init(int port, std::string passwd);
 		void loop();
 
 		// how data travels:  loop -> new_conn / recv_cmd -> exec_line -> Command::execute

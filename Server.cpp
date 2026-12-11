@@ -83,7 +83,7 @@ void Server::channel_send(const Channel& ch, const std::string& msg, int except_
 	}
 }
 
-void Server::init(int port, std::string passwd)
+bool Server::init(int port, std::string passwd)
 {
 	setupSignals();
 
@@ -96,12 +96,13 @@ void Server::init(int port, std::string passwd)
 	if (_sockfd < 0)
 	{
 		std::cerr << "! socket error !" << std::endl;
-		exit (1);
+		return false;
 	}
 	if (fcntl(_sockfd, F_SETFL, O_NONBLOCK) < 0)
 	{
 		std::cerr << "! fcntl error !" << std::endl;
-		exit (1);
+		close(_sockfd);
+		return false;
 	}
 
 	// allow immediate port reuse after restart!
@@ -118,7 +119,7 @@ void Server::init(int port, std::string passwd)
 	{
 		std::cerr << "! bind error !" << std::endl;
 		close(_sockfd);
-		exit (1);
+		return false;
 	}
 
 	int backlog = 10;
@@ -127,8 +128,9 @@ void Server::init(int port, std::string passwd)
 	{
 		std::cerr << "! listen error !" << std::endl;
 		close(_sockfd);
-		exit (1);
+		return false;
 	}
+	return true;
 }
 
 void Server::loop()

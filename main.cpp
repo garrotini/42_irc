@@ -64,10 +64,9 @@ int main(int ac, char *av[])
 
 	std::cout << "server will try port :" << port << std::endl;
 
-	// PARSER WILL DELIVER: int=port & string=passwd
-
 	Server server;
-	server.init(port, passwd);
+	if (!server.init(port, passwd))
+		return 1;
 	server.loop();
 	return 0;
 }
