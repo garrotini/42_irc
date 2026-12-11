@@ -264,13 +264,11 @@ void Server::recv_cmd(int sock)
 	char buf[BUFF_SIZE];
 	ssize_t bytesIn = recv(sock, buf, sizeof(buf), 0);
 
-	if (!bytesIn)
+	if (bytesIn <= 0)
 	{
 		disconnect(sock);
 		return ;
 	}
-	if (bytesIn < 0)
-		return ;
 
 	// a line can arrive in pieces (or several lines at once), so keep a buffer
 	client.getBuf().append(buf, bytesIn);
