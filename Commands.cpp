@@ -488,6 +488,10 @@ void Mode::execute(Server& srv, Client& client, const Args& args)
 	if (!ch)
 		return srv.sendError(client, 403, name, ERR_NOSUCHCHANNEL);
 
+	// only members can see or change the modes (the key is in the 324 reply)
+	if (!ch->isMember(client.getFd()))
+		return srv.sendError(client, 442, name, ERR_NOTONCHANNEL);
+
 	// only asking for the modes
 	if (args.size() < 2)
 		return reply(client, "324 " + client.getNick() + " " + name + " " + currentModes(*ch));
@@ -496,8 +500,6 @@ void Mode::execute(Server& srv, Client& client, const Args& args)
 	if (args[1] == "b" || args[1] == "+b")
 		return reply(client, "368 " + client.getNick() + " " + name + " :End of channel ban list");
 
-	if (!ch->isMember(client.getFd()))
-		return srv.sendError(client, 442, name, ERR_NOTONCHANNEL);
 	if (!ch->isOperator(client.getFd()))
 		return srv.sendError(client, 482, name, ERR_CHANOPRIVSNEEDED);
 
