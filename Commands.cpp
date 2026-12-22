@@ -151,8 +151,8 @@ void Nick::execute(Server& srv, Client& client, const Args& args)
 {
 	if (args.empty())
 		return srv.sendError(client, 431, "", ERR_NONICKNAMEGIVEN);
-	// TODO: check nick is valid (allowed characters, length) and compare
-	// case-insensitively (IRC treats "Bob" and "bob" as the same nick)
+	// TODO: check nick is valid (allowed characters, length)
+	// find_by_nick is case-insensitive: "Bob" is taken if "bob" exists
 	Client* other = srv.find_by_nick(args[0]);
 	if (other && other != &client) // re-sending your own nick is fine
 		return srv.sendError(client, 433, args[0], ERR_NICKNAMEINUSE);
@@ -248,7 +248,7 @@ void Join::execute(Server& srv, Client& client, const Args& args)
 		}
 
 		// everyone in the channel (the new member included) sees the JOIN
-		srv.channel_send(*ch, client.getPrefix() + " JOIN " + name, -1);
+		srv.channel_send(*ch, client.getPrefix() + " JOIN " + ch->getName(), -1);
 		sendJoinInfo(srv, client, *ch);
 	}
 }
@@ -279,7 +279,7 @@ void Part::execute(Server& srv, Client& client, const Args& args)
 			continue ;
 		}
 
-		std::string msg = client.getPrefix() + " PART " + name;
+		std::string msg = client.getPrefix() + " PART " + ch->getName();
 		if (!reason.empty())
 			msg += " :" + reason;
 		srv.channel_send(*ch, msg, -1); // the one leaving sees it too
@@ -323,7 +323,7 @@ void Privmsg::execute(Server& srv, Client& client, const Args& args)
 				srv.sendError(client, 404, target, ERR_CANNOTSENDTOCHAN);
 				continue ;
 			}
-			srv.channel_send(*ch, prefix + " PRIVMSG " + target + " :" + args[1], client.getFd());
+			srv.channel_send(*ch, prefix + " PRIVMSG " + ch->getName() + " :" + args[1], client.getFd());
 			continue ;
 		}
 
@@ -333,7 +333,7 @@ void Privmsg::execute(Server& srv, Client& client, const Args& args)
 			srv.sendError(client, 401, target, ERR_NOSUCHNICK);
 			continue ;
 		}
-		reply(*dest, prefix + " PRIVMSG " + target + " :" + args[1]);
+		reply(*dest, prefix + " PRIVMSG " + dest->getNick() + " :" + args[1]);
 	}
 }
 
@@ -371,7 +371,7 @@ void Kick::execute(Server& srv, Client& client, const Args& args)
 			srv.sendError(client, 441, nicks[i] + " " + name, ERR_USERNOTINCHANNEL);
 			continue ;
 		}
-		srv.channel_send(*ch, client.getPrefix() + " KICK " + name + " "
+		srv.channel_send(*ch, client.getPrefix() + " KICK " + ch->getName() + " "
 			+ target->getNick() + " :" + reason, -1);
 		ch->removeMember(target->getFd());
 	}
@@ -404,8 +404,8 @@ void Invite::execute(Server& srv, Client& client, const Args& args)
 
 	ch->invite(target->getFd());
 	// 341 RPL_INVITING confirms to the inviter, the target gets the INVITE
-	reply(client, "341 " + client.getNick() + " " + target->getNick() + " " + name);
-	reply(*target, client.getPrefix() + " INVITE " + target->getNick() + " :" + name);
+	reply(client, "341 " + client.getNick() + " " + target->getNick() + " " + ch->getName());
+	reply(*target, client.getPrefix() + " INVITE " + target->getNick() + " :" + ch->getName());
 }
 
 // TOPIC <#chan>            -> shows the topic (331 none / 332 topic)
@@ -425,16 +425,16 @@ void Topic::execute(Server& srv, Client& client, const Args& args)
 	if (args.size() < 2)
 	{
 		if (ch->getTopic().empty())
-			reply(client, "331 " + client.getNick() + " " + name + " :No topic is set");
+			reply(client, "331 " + client.getNick() + " " + ch->getName() + " :No topic is set");
 		else
-			reply(client, "332 " + client.getNick() + " " + name + " :" + ch->getTopic());
+			reply(client, "332 " + client.getNick() + " " + ch->getName() + " :" + ch->getTopic());
 		return ;
 	}
 
 	if (ch->isTopicRestricted() && !ch->isOperator(client.getFd()))
 		return srv.sendError(client, 482, name, ERR_CHANOPRIVSNEEDED);
 	ch->setTopic(args[1]);
-	srv.channel_send(*ch, client.getPrefix() + " TOPIC " + name + " :" + args[1], -1);
+	srv.channel_send(*ch, client.getPrefix() + " TOPIC " + ch->getName() + " :" + args[1], -1);
 }
 
 // "+itk secret" style string with the channel's current modes, for 324
@@ -494,11 +494,11 @@ void Mode::execute(Server& srv, Client& client, const Args& args)
 
 	// only asking for the modes
 	if (args.size() < 2)
-		return reply(client, "324 " + client.getNick() + " " + name + " " + currentModes(*ch));
+		return reply(client, "324 " + client.getNick() + " " + ch->getName() + " " + currentModes(*ch));
 
 	// clients ask for the ban list on join ("MODE #c b"): we have no bans, the list is empty
 	if (args[1] == "b" || args[1] == "+b")
-		return reply(client, "368 " + client.getNick() + " " + name + " :End of channel ban list");
+		return reply(client, "368 " + client.getNick() + " " + ch->getName() + " :End of channel ban list");
 
 	if (!ch->isOperator(client.getFd()))
 		return srv.sendError(client, 482, name, ERR_CHANOPRIVSNEEDED);
@@ -607,7 +607,7 @@ void Mode::execute(Server& srv, Client& client, const Args& args)
 	}
 
 	if (!applied.empty())
-		srv.channel_send(*ch, client.getPrefix() + " MODE " + name + " " + applied + appliedParams, -1);
+		srv.channel_send(*ch, client.getPrefix() + " MODE " + ch->getName() + " " + applied + appliedParams, -1);
 }
 
 // registry

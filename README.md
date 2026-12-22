@@ -195,8 +195,7 @@ Every server reply starts with `:ft_irc <code> <nick>`.
 
 ## Known issues
 
-- Channel names are case-sensitive: `#Test` and `#test` are two different channels.
-- Nicknames are not validated (`NICK !error` is accepted), and nick lookup is case-sensitive (`Bob` and `bob` can coexist).
+- Nicknames are not validated (`NICK !error` is accepted).
 - `TOPIC` text has no maximum size; a long topic can produce an outgoing line longer than the 512-byte IRC limit.
 
 ## Resources

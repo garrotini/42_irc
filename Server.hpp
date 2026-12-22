@@ -25,6 +25,10 @@
 #define BUFF_SIZE 4096
 #define MAX_LINE  512
 
+// lowercase under the RFC 1459 casemapping, used to compare nicks and channel
+// names ("#Chan" == "#chan", "Bob" == "bob")
+std::string ircLower(const std::string& s);
+
 #ifndef PROMISCUOUS_MODE
 #define PROMISCUOUS_MODE 0
 #endif
