@@ -14,15 +14,35 @@ std::string Server::get_pass() { return _pass; }
 int			Server::get_port() { return _port; }
 int			Server::get_sockfd() { return _sockfd; }
 
+// RFC 1459 (2.2): A-Z are lowercase a-z, and "[]\" are the uppercase of "{}|"
+std::string ircLower(const std::string& s)
+{
+	std::string out = s;
+	for (size_t i = 0; i < out.size(); i++)
+	{
+		char c = out[i];
+		if (c >= 'A' && c <= 'Z')
+			out[i] = c - 'A' + 'a';
+		else if (c == '[')
+			out[i] = '{';
+		else if (c == ']')
+			out[i] = '}';
+		else if (c == '\\')
+			out[i] = '|';
+	}
+	return out;
+}
+
 // methods
 
 // _clientMap is keyed by fd, so finding a client by nick means walking the map.
 // used by NICK (is the nick taken?) and PRIVMSG (who is the receiver?)
 Client* Server::find_by_nick(const std::string& nick)
 {
+	const std::string wanted = ircLower(nick);
 	for (std::map<int, Client>::iterator it = _clientMap.begin(); it != _clientMap.end(); ++it)
 	{
-		if (!it->second.getNick().empty() && it->second.getNick() == nick)
+		if (!it->second.getNick().empty() && ircLower(it->second.getNick()) == wanted)
 			return &it->second;
 	}
 	return NULL;
@@ -38,10 +58,11 @@ Client* Server::find_by_fd(int fd)
 
 // channels
 
-// TODO: IRC channel names are case-insensitive ("#Chan" == "#chan"), here they are not
+// _channels is keyed by the lowercased name, so "#Chan" and "#chan" are the same
+// channel. the Channel keeps the name as first typed, for the replies
 Channel* Server::find_channel(const std::string& name)
 {
-	std::map<std::string, Channel>::iterator it = _channels.find(name);
+	std::map<std::string, Channel>::iterator it = _channels.find(ircLower(name));
 	if (it == _channels.end())
 		return NULL;
 	return &it->second;
@@ -51,13 +72,14 @@ Channel* Server::find_channel(const std::string& name)
 // (std::map never moves its elements when others are added or erased)
 Channel& Server::create_channel(const std::string& name)
 {
-	_channels[name] = Channel(name);
-	return _channels[name];
+	const std::string key = ircLower(name);
+	_channels[key] = Channel(name);
+	return _channels[key];
 }
 
 void Server::remove_channel(const std::string& name)
 {
-	_channels.erase(name);
+	_channels.erase(ircLower(name));
 }
 
 void Server::channel_send(const Channel& ch, const std::string& msg, int except_fd)
