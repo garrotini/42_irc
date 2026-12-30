@@ -121,9 +121,12 @@ bool Client::hasCmd(const std::string& cmd) const
 	return false;
 }
 
-void Client::enqueue(const std::string &msg) 
-{ 	
-	_outBuf.append(msg);
+// an IRC line has at most 512 bytes counting the "\r\n", so anything we send is
+// cut to 510. last safety net: a relayed line (prefix + text) can be longer than
+// the line the client sent
+void Client::enqueue(const std::string &msg)
+{
+	_outBuf.append(msg.substr(0, MAX_LINE - 2));
 	_outBuf.append("\r\n");
 }
 

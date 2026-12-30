@@ -40,6 +40,7 @@ std::string ircLower(const std::string& s);
 #define ERR_NOTEXTTOSEND        "No text to send"           // 412
 #define ERR_UNKNOWNCOMMAND      "Unknown command"           // 421
 #define ERR_NONICKNAMEGIVEN     "No nickname given"         // 431
+#define ERR_ERRONEUSNICKNAME    "Erroneous nickname"        // 432
 #define ERR_NICKNAMEINUSE       "Nickname is already in use"// 433
 #define ERR_NOTONCHANNEL        "You're not on that channel"// 442
 #define ERR_NOTREGISTERED       "You have not registered"   // 451
@@ -96,6 +97,8 @@ class Server
 		void remove_channel(const std::string& name);		// pointers to it become invalid
 		// sends msg to every member of ch except except_fd (-1 = send to everyone)
 		void channel_send(const Channel& ch, const std::string& msg, int except_fd);
+		// sends msg once to every client that shares a channel with fd (fd not included)
+		void notify_peers(int fd, const std::string& msg);
 
 		std::string get_pass();
 		int get_sockfd();

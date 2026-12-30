@@ -55,8 +55,8 @@ USER alice 0 * :Alice Liddell
 | command | who | what it does |
 |---|---|---|
 | `PASS <password>` | before registering | gives the server password |
-| `NICK <nick>` | anyone | sets or changes the nick (`433` if taken) |
-| `USER <user> 0 * :<realname>` | before registering | sets the username and real name |
+| `NICK <nick>` | anyone | sets or changes the nick: 1 to 30 chars, starts with a letter or `[ ] \ ` _ ^ { | }`, then letters, digits, those or `-` (`432` if invalid, `433` if taken) |
+| `USER <user> 0 * :<realname>` | before registering | sets the username and real name (the username cannot have spaces, `@` or `!`) |
 | `QUIT [:reason]` | anyone | disconnects |
 | `PING <token>` | anyone | the server answers `PONG` with the same token |
 | `JOIN #chan[,#chan2] [key[,key2]]` | registered | enters a channel, creating it if needed (the creator becomes operator) |
@@ -64,7 +64,7 @@ USER alice 0 * :Alice Liddell
 | `PRIVMSG <nick\|#chan>[,...] :text` | registered | private message, or message to every other member of a channel |
 | `KICK #chan nick[,nick2] [:reason]` | channel operator | removes someone from the channel |
 | `INVITE nick #chan` | member (operator if `+i`) | lets `nick` join an invite-only channel |
-| `TOPIC #chan [:text]` | member (operator if `+t`) | shows the topic, or changes it |
+| `TOPIC #chan [:text]` | member (operator if `+t`) | shows the topic, or changes it (a topic longer than 300 chars is cut) |
 | `MODE #chan [+/-modes] [params]` | operator to change | shows or changes the channel modes |
 
 A client is **registered** once it has sent `PASS` (correct), `NICK` and `USER`, in any order. The server then answers `001`. Before that, only `PASS NICK USER QUIT PING` are accepted (`451` otherwise).
@@ -183,7 +183,7 @@ Every server reply starts with `:ft_irc <code> <nick>`.
 | `409` | `PING` without a token |
 | `411` / `412` | `PRIVMSG` without target / without text |
 | `421` | unknown command |
-| `431` / `433` | `NICK` without a nick / nick already in use |
+| `431` / `432` / `433` | `NICK` without a nick / invalid nick / nick already in use |
 | `441` / `442` / `443` | target not in the channel / you are not in it / target already in it |
 | `451` | command used before registering |
 | `461` | not enough parameters |
@@ -195,8 +195,7 @@ Every server reply starts with `:ft_irc <code> <nick>`.
 
 ## Known issues
 
-- Nicknames are not validated (`NICK !error` is accepted).
-- `TOPIC` text has no maximum size; a long topic can produce an outgoing line longer than the 512-byte IRC limit.
+- None open from the issues review (see [`20261211_issues.md`](20261211_issues.md)).
 
 ## Resources
 
@@ -220,6 +219,7 @@ Every server reply starts with `:ft_irc <code> <nick>`.
 
 ## Changelog
 
+- **2026-12-30**: `NICK` is validated (`432`) and a rename is announced to the client and to its channel mates (`:old!user@host NICK :new`); `USER` refuses `@`, `!` and spaces in the username; `TOPIC` is cut at 300 chars and every outgoing line is cut at 510 chars + `\r\n`; shutdown message typo fixed.
 - **2026-12-11**: input line cap (`MAX_LINE`) and `make ff` test; `Server` non-copyable; README known issues refreshed.
 - **2026-12-10**: `PING` command; README cleaned up.
 - **2026-12-09**: channel operator commands `KICK`, `INVITE`, `TOPIC`, `MODE` (`i t k o l`).
