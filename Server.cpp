@@ -92,6 +92,25 @@ void Server::channel_send(const Channel& ch, const std::string& msg, int except_
 	}
 }
 
+// used for messages about a client that every channel it is in must see (NICK).
+// a set, so someone who shares 3 channels with fd is told only once
+void Server::notify_peers(int fd, const std::string& msg)
+{
+	std::set<int> peers;
+
+	for (std::map<std::string, Channel>::iterator it = _channels.begin(); it != _channels.end(); ++it)
+	{
+		if (!it->second.isMember(fd))
+			continue ;
+		const std::set<int>& members = it->second.getMembers();
+		for (std::set<int>::const_iterator m = members.begin(); m != members.end(); ++m)
+			if (*m != fd)
+				peers.insert(*m);
+	}
+	for (std::set<int>::iterator p = peers.begin(); p != peers.end(); ++p)
+		queue(*p, msg);
+}
+
 bool Server::init(int port, std::string passwd)
 {
 	setupSignals();
@@ -210,7 +229,7 @@ void Server::loop()
 	}
 
 	if (stopRequested())
-		std::cout << "\n" << "signal received, shutting don" << std::endl;
+		std::cout << "\n" << "signal received, shutting down" << std::endl;
 
 	// stop accepting new conns
 	FD_CLR(_sockfd, &_master);

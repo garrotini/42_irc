@@ -2,6 +2,13 @@
 #include "Server.hpp"
 #include "Client.hpp"
 
+// longest nick we accept (RFC 1459 says 9, modern servers allow more)
+#define MAX_NICK_LEN 30
+
+// longest topic we keep. an outgoing line has at most 510 chars and a TOPIC line
+// also carries ":nick!user@host TOPIC #channel :" (about 140 chars at most), so 300 fits
+#define MAX_TOPIC_LEN 300
+
 // error texts only the channel-operator cmds use (the others are in Server.hpp)
 #define ERR_USERNOTINCHANNEL    "They aren't on that channel"   // 441
 #define ERR_USERONCHANNEL       "is already on channel"         // 443
@@ -84,6 +91,45 @@ static bool validChannelName(const std::string& name)
 	return true;
 }
 
+// a nick starts with a letter or one of  [ ] \ ` _ ^ { | }  and goes on with
+// letters, digits, those characters or '-'. 1 to MAX_NICK_LEN chars.
+// so "#chan", "a,b", "1abc", "!error" are not valid (RFC 1459, 2.3.1)
+static bool validNick(const std::string& nick)
+{
+	const std::string special = "[]\\`_^{|}";
+
+	if (nick.empty() || nick.size() > MAX_NICK_LEN)
+		return false;
+	for (size_t i = 0; i < nick.size(); i++)
+	{
+		char c = nick[i];
+		bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+		bool digit = (c >= '0' && c <= '9');
+		bool other = special.find(c) != std::string::npos;
+
+		if (i == 0 && !letter && !other)
+			return false;
+		if (!letter && !digit && !other && c != '-')
+			return false;
+	}
+	return true;
+}
+
+// a username has no space or control char, and no '@' or '!': they would break
+// the "nick!user@host" prefix that the other clients receive
+static bool validUser(const std::string& user)
+{
+	if (user.empty())
+		return false;
+	for (size_t i = 0; i < user.size(); i++)
+	{
+		unsigned char c = static_cast<unsigned char>(user[i]);
+		if (c <= 32 || c == 127 || c == '@' || c == '!')
+			return false;
+	}
+	return true;
+}
+
 // what a client receives right after joining: the topic (if any) and the list
 // of members, operators marked with '@'. real clients use this to fill the
 // channel window
@@ -145,18 +191,31 @@ void Pass::execute(Server& srv, Client& client, const Args& args)
 	client.setPassOk(true);
 }
 
-// NICK <nick>: sets the nick if nobody else has it (433 otherwise).
-// also works after registration, to rename
+// NICK <nick>: sets the nick if it is valid (432 otherwise) and nobody else has
+// it (433 otherwise). also works after registration, to rename: then the client
+// itself and everyone who shares a channel with it receive
+// ":oldnick!user@host NICK :newnick", which is how clients learn about the change
 void Nick::execute(Server& srv, Client& client, const Args& args)
 {
 	if (args.empty())
 		return srv.sendError(client, 431, "", ERR_NONICKNAMEGIVEN);
-	// TODO: check nick is valid (allowed characters, length)
+	if (!validNick(args[0]))
+		return srv.sendError(client, 432, args[0], ERR_ERRONEUSNICKNAME);
 	// find_by_nick is case-insensitive: "Bob" is taken if "bob" exists
 	Client* other = srv.find_by_nick(args[0]);
 	if (other && other != &client) // re-sending your own nick is fine
 		return srv.sendError(client, 433, args[0], ERR_NICKNAMEINUSE);
+	if (client.getNick() == args[0])
+		return ; // exactly the same nick: nothing changes
+
+	std::string oldPrefix = client.getPrefix(); // must be taken before the change
 	client.setNick(args[0]);
+	if (client.getSigned()) // before registering nobody knows this client yet
+	{
+		std::string msg = oldPrefix + " NICK :" + args[0];
+		srv.queue(client.getFd(), msg);
+		srv.notify_peers(client.getFd(), msg);
+	}
 }
 
 // USER <username> <hostname> <servername> :<realname>
@@ -165,6 +224,8 @@ void User::execute(Server& srv, Client& client, const Args& args)
 {
 	if (args.size() < 4)
 		return srv.sendError(client, 461, "USER", ERR_NEEDMOREPARAMS);
+	if (!validUser(args[0]))
+		return srv.sendError(client, 461, "USER", "Invalid username");
 	client.setUser(args[0]);
 	// args[1] (hostname) and args[2] (servername) are ignored by modern servers
 	client.setRealname(args[3]);
@@ -433,8 +494,11 @@ void Topic::execute(Server& srv, Client& client, const Args& args)
 
 	if (ch->isTopicRestricted() && !ch->isOperator(client.getFd()))
 		return srv.sendError(client, 482, name, ERR_CHANOPRIVSNEEDED);
-	ch->setTopic(args[1]);
-	srv.channel_send(*ch, client.getPrefix() + " TOPIC " + ch->getName() + " :" + args[1], -1);
+
+	// a longer topic is cut (see MAX_TOPIC_LEN)
+	std::string topic = args[1].substr(0, MAX_TOPIC_LEN);
+	ch->setTopic(topic);
+	srv.channel_send(*ch, client.getPrefix() + " TOPIC " + ch->getName() + " :" + topic, -1);
 }
 
 // "+itk secret" style string with the channel's current modes, for 324
